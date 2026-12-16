@@ -1,6 +1,23 @@
 # Changelog
 
-## Unreleased
+## v1.2.0 — 2026-12-16
+
+Oura has deprecated Personal Access Tokens, so this release adds **Connect with Oura** (OAuth2). New users need it to set up the app, and existing users should switch to it before Oura turns old tokens off.
+
+### ⚠️ Upgrading
+1. Create an application at [developer.ouraring.com/applications](https://developer.ouraring.com/applications):
+   - **Redirect URI:** `http://localhost:8899/oauth/callback`. Oura only allows `http://` for `localhost`; this works even when the tracker runs on another machine.
+   - **Scopes:** tick **Ring Configuration** only.
+2. Add these to `.env`:
+   ```env
+   OURA_CLIENT_ID=...
+   OURA_CLIENT_SECRET=...
+   OURA_REDIRECT_URI=http://localhost:8899/oauth/callback
+   ```
+3. Rebuild: `docker compose up -d --build`
+4. For each existing ring, open **⚙️ Settings → Switch to Oura login**. History is kept.
+
+Existing token-based rings keep working until you switch them.
 
 ### ✨ Connect with Oura (OAuth2)
 Oura has deprecated Personal Access Tokens and no longer lets people create new ones (#1). Rings can now connect through Oura's OAuth2 login:
