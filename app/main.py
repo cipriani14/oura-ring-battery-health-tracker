@@ -27,7 +27,7 @@ from app.security import encrypt_token, decrypt_token
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO").upper())
 logger = logging.getLogger("oura_battery_tracker")
 
-APP_VERSION = "v1.0.1"
+APP_VERSION = "v1.1.0"
 GITHUB_REPO = "cipriani14/oura-ring-battery-health-tracker"
 RELEASES_URL = f"https://github.com/{GITHUB_REPO}/releases"
 _release_cache = {"data": None, "timestamp": None}
