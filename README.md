@@ -1,7 +1,7 @@
 # Oura Ring Battery Health & Power Tracker
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Version-v1.1.0-teal.svg" alt="Version: v1.1.0">
+  <img src="https://img.shields.io/badge/Version-v1.2.0-teal.svg" alt="Version: v1.2.0">
   <img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT">
   <img src="https://img.shields.io/badge/Python-3.11+-3776AB?logo=python&logoColor=white" alt="Python 3.11+">
   <img src="https://img.shields.io/badge/FastAPI-0.100+-009688?logo=fastapi&logoColor=white" alt="FastAPI">
