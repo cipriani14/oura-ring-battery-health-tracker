@@ -34,6 +34,7 @@ A specialized, lightweight web application built to monitor, analyze, and diagno
 - **🔒 Token Encryption at Rest**: Oura Personal Access Tokens are encrypted in SQLite with Fernet (AES + HMAC) and are never returned by the API. Removing a ring erases its token.
 - **🔑 Optional Login**: Set `AUTH_PASSWORD` to protect the dashboard and API with a username and password.
 - **🚀 Automatic GitHub Release Update Checker**: Notifies you directly in the dashboard when a new release tag is published on GitHub.
+- **🔗 Connect with Oura (OAuth2)**: Secure Oura login with automatic token renewal, replacing Oura's deprecated Personal Access Tokens.
 - **🛡️ 100% Self-Hosted & Private**: Runs locally on your machine, server, or Docker container with persistent SQLite storage (`oura_tracker.db`).
 
 ---
@@ -52,9 +53,11 @@ A specialized, lightweight web application built to monitor, analyze, and diagno
    ```bash
    cp .env.example .env
    ```
-   Edit `.env`, paste your Oura Personal Access Token and choose a dashboard password:
+   Edit `.env`: add your Oura app credentials (see [Connecting to Oura](#-connecting-to-oura)) and choose a dashboard password:
    ```env
-   OURA_PAT=your_oura_personal_access_token_here
+   OURA_CLIENT_ID=your_client_id
+   OURA_CLIENT_SECRET=your_client_secret
+   OURA_REDIRECT_URI=http://localhost:8899/oauth/callback
    AUTH_PASSWORD=choose-a-long-password
    ```
 
@@ -91,7 +94,7 @@ A specialized, lightweight web application built to monitor, analyze, and diagno
    ```bash
    cp .env.example .env
    ```
-   Edit `.env` to include your `OURA_PAT` (and `AUTH_PASSWORD` if other devices can reach the app). The file is loaded automatically.
+   Edit `.env` to add your Oura app credentials (and `AUTH_PASSWORD` if other devices can reach the app). The file is loaded automatically.
 
 5. **Start Application**:
    ```bash
@@ -110,14 +113,33 @@ A specialized, lightweight web application built to monitor, analyze, and diagno
 
 ---
 
-## 🔑 How to Get an Oura Personal Access Token (PAT)
+## 🔑 Connecting to Oura
 
-To allow the app to fetch your ring's battery metrics:
+Oura has **deprecated Personal Access Tokens**: new ones can no longer be created. Rings now connect through Oura's standard OAuth2 login ("Connect with Oura"). It's a one-time setup:
 
-1. Log into your account at [cloud.ouraring.com/personal-access-tokens](https://cloud.ouraring.com/personal-access-tokens).
-2. Click **Create New Token**.
-3. Give it a label (e.g. `Oura Battery Tracker`).
-4. Copy the generated token string and add it to your `.env` file or directly in the app's **Ring Devices** UI settings.
+1. Log in at [developer.ouraring.com/applications](https://developer.ouraring.com/applications) and create a new application (any name, e.g. `Battery Tracker`).
+2. **Redirect URI:** Oura only allows `http://` addresses for `localhost`, so enter:
+   ```
+   http://localhost:8899/oauth/callback
+   ```
+   This works even though the tracker runs on another machine (see step 4). If the tracker is behind HTTPS (a reverse proxy), use that address instead, e.g. `https://oura.example.com/oauth/callback`, and connecting completes automatically.
+3. **Scopes:** tick only **Ring Configuration**. That's all the tracker needs: it covers both ring details and battery history. On Oura's consent screen, switch on *Ring configuration settings* and click **Allow**.
+4. Copy the **client ID** and **client secret** into `.env`, with the same redirect URI:
+   ```env
+   OURA_CLIENT_ID=your_client_id
+   OURA_CLIENT_SECRET=your_client_secret
+   OURA_REDIRECT_URI=http://localhost:8899/oauth/callback
+   ```
+5. Restart (`docker compose up -d --build`) and click **+ Add Ring → Connect with Oura**:
+   - Oura opens in a **new tab**. Log in as the ring's owner and approve.
+   - That tab then tries to open `localhost:8899/…` and shows an error like *"This site can't be reached"*. **That's expected.**
+   - Copy the full address from that tab (it contains `code=`), paste it into the **Finish Connecting** box on the dashboard, and click **Finish Connecting**. Do it within a few minutes.
+
+Each family member's ring connects the same way, while logged in to *their* Oura account. A private browser window makes switching accounts easier.
+
+Access tokens renew automatically. If Oura ever revokes access, the dashboard shows a **Reconnect with Oura** banner.
+
+**Already using a Personal Access Token?** It keeps working for now. To move a ring to the new login before Oura switches tokens off, open **⚙️ Settings**, select the ring, and click **Switch to Oura login**. The ring keeps its history.
 
 ---
 
@@ -125,7 +147,11 @@ To allow the app to fetch your ring's battery metrics:
 
 | Variable | Default Value | Description |
 | :--- | :--- | :--- |
-| `OURA_PAT` | *(None)* | Oura Personal Access Token used to create the first ring on startup |
+| `OURA_CLIENT_ID` | *(None)* | Client ID of your Oura OAuth application. Enables **Connect with Oura**. |
+| `OURA_CLIENT_SECRET` | *(None)* | Client secret of your Oura OAuth application |
+| `OURA_REDIRECT_URI` | *(derived from request)* | Must exactly match a redirect URI registered with Oura, e.g. `http://localhost:8899/oauth/callback` |
+| `OURA_OAUTH_SCOPES` | *(blank)* | Space-separated OAuth scopes to request. Blank uses the scopes enabled on your app in Oura's portal. |
+| `OURA_PAT` | *(None)* | Legacy: a Personal Access Token used to create the first ring on startup |
 | `AUTH_PASSWORD` | *(None)* | Enables a login (HTTP Basic auth) for the dashboard and API. **Set this whenever the app is reachable from other devices.** |
 | `AUTH_USERNAME` | `admin` | Username for the login |
 | `SECRET_KEY` | *(auto-generated)* | Key for encrypting stored tokens. If unset, a random key is created next to the database (`.oura_tracker_secret.key`, mode 0600). Back it up together with the database. |

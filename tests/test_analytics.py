@@ -36,3 +36,13 @@ def test_csv_formula_injection_neutralised():
     assert csv_safe(42) == 42
     out = build_csv(["a"], [["=1+1"]])
     assert "'=1+1" in out
+
+
+def test_parse_battery_item_uses_charging_flags():
+    from app.oura_client import parse_battery_item
+    ts = "2026-12-16T13:17:59.100000+00:00"
+    assert parse_battery_item({"timestamp": ts, "level": 50})["battery_status"] == "normal"
+    assert parse_battery_item({"timestamp": ts, "level": 50, "charging": True})["battery_status"] == "charging"
+    assert parse_battery_item({"timestamp": ts, "level": 100, "in_charger": True, "charging": False})["battery_status"] == "full"
+    assert parse_battery_item({"timestamp": ts, "level": 0}) is None
+    assert parse_battery_item({"level": 50}) is None  # no fabricated timestamps

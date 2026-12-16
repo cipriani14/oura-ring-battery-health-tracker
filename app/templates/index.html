@@ -139,6 +139,14 @@
 
         .toast.toast-error { background: rgba(248, 113, 113, 0.18); border-color: rgba(248, 113, 113, 0.4); color: var(--rose-400); }
         .comparison-row { cursor: pointer; }
+        .oauth-box { background: #090d16; border: 1px solid var(--border-color); border-radius: 0.75rem; padding: 0.85rem; }
+        .oauth-hint { font-size: 0.72rem; color: var(--text-secondary); line-height: 1.45; margin-top: 0.5rem; }
+        .oauth-hint code, .oauth-box code { background: var(--bg-input); padding: 0.05rem 0.3rem; border-radius: 0.25rem; font-size: 0.7rem; white-space: nowrap; }
+        #oauth-redirect-uri { white-space: normal; word-break: break-all; }
+        .oauth-steps { font-size: 0.78rem; color: var(--text-secondary); line-height: 1.5; padding-left: 1.2rem; display: flex; flex-direction: column; gap: 0.4rem; }
+        .oauth-steps code { background: var(--bg-input); padding: 0.05rem 0.3rem; border-radius: 0.25rem; font-size: 0.72rem; word-break: break-all; }
+        .oauth-details summary { cursor: pointer; font-size: 0.75rem; color: var(--text-muted); margin-top: 0.5rem; }
+        .oauth-details summary:hover { color: var(--text-secondary); }
         .comparison-row:hover td { background: rgba(255, 255, 255, 0.03); }
         .icon-amber { background: rgba(251, 191, 36, 0.12); color: var(--amber-400); }
         button:disabled { opacity: 0.5; cursor: not-allowed; }
@@ -239,6 +247,12 @@
                 <span>No live Oura Ring registered. Add your <strong>Personal Access Token</strong> to start tracking. The numbers below are demo data.</span>
             </div>
             <button data-action="openAddRingModal" class="btn btn-primary" style="padding: 0.35rem 0.75rem; font-size: 0.75rem;">+ Add Ring</button>
+        </div>
+
+        <!-- Re-authorization needed -->
+        <div id="reauth-banner" class="alert-banner hidden" style="background: rgba(248, 113, 113, 0.1); border-color: rgba(248, 113, 113, 0.35); color: #fecaca;">
+            <span>🔌 Oura access for <strong id="reauth-ring-name">this ring</strong> has expired or was revoked. Reconnect to resume syncing.</span>
+            <button data-action="startOAuthReconnect" class="btn btn-primary" style="padding: 0.35rem 0.75rem; font-size: 0.75rem;">Reconnect with Oura</button>
         </div>
 
         <!-- Metric Cards -->
@@ -543,8 +557,7 @@
             </div>
 
             <p style="font-size: 0.75rem; color: var(--text-secondary); line-height: 1.4;">
-                Enter a custom label (e.g., <strong>Wife's Ring</strong>) and its Oura Personal Access Token from 
-                <a href="https://cloud.ouraring.com/personal-access-tokens" target="_blank" rel="noopener noreferrer" style="color: var(--teal-400); text-decoration: underline;">cloud.ouraring.com</a>.
+                Give the ring a label (e.g. <strong>Wife's Ring</strong>), then connect it to the Oura account that owns it.
             </p>
 
             <div id="modal-error" class="modal-error-alert hidden">
@@ -572,14 +585,58 @@
                 </div>
             </div>
 
-            <div>
-                <label style="display: block; font-size: 0.75rem; font-weight: 600; color: var(--text-secondary); margin-bottom: 0.35rem;">Personal Access Token (OURA_PAT)</label>
-                <input type="password" id="pat-input" autocomplete="off" spellcheck="false" placeholder="e.g. OURA_PAT_xxx..." class="input-field">
+            <!-- OAuth (recommended) -->
+            <div id="oauth-section" class="oauth-box hidden">
+                <button id="oauth-connect-btn" data-action="startOAuthNew" class="btn btn-primary" style="width: 100%; justify-content: center; padding: 0.7rem;">🔗 Connect with Oura</button>
+                <p class="oauth-hint" id="oauth-mode-hint">You'll approve access on Oura's site, then return here automatically.</p>
+                <p class="oauth-hint"><a href="#" data-action="openPasteModal" style="color: var(--text-muted); text-decoration: underline;">Finish a connection you already started</a></p>
             </div>
 
-            <div style="display: flex; justify-content: flex-end; gap: 0.75rem; margin-top: 0.5rem;">
+            <!-- Shown when OAuth isn't configured -->
+            <div id="oauth-setup-hint" class="oauth-box hidden">
+                <p class="oauth-hint" style="margin-top: 0;">
+                    <strong>Oura no longer issues new Personal Access Tokens.</strong> To connect new rings, register this app at
+                    <a href="https://developer.ouraring.com/applications" target="_blank" rel="noopener noreferrer" style="color: var(--teal-400); text-decoration: underline;">developer.ouraring.com/applications</a>
+                    with a redirect URI such as <code id="oauth-redirect-uri">…</code> (Oura only accepts <code>http://</code> for <code>localhost</code>), then set <code>OURA_CLIENT_ID</code> and <code>OURA_CLIENT_SECRET</code> in <code>.env</code> and restart. See the README for details.
+                </p>
+            </div>
+
+            <!-- Legacy PAT -->
+            <details id="pat-details" class="oauth-details">
+                <summary>Use an existing Personal Access Token (deprecated)</summary>
+                <div style="margin-top: 0.5rem;">
+                    <input type="password" id="pat-input" autocomplete="off" spellcheck="false" placeholder="Personal Access Token" class="input-field">
+                    <div style="display: flex; justify-content: flex-end; margin-top: 0.5rem;">
+                        <button id="save-ring-btn" data-action="saveNewRing" class="btn btn-secondary">Save with Token</button>
+                    </div>
+                </div>
+            </details>
+
+            <div style="display: flex; justify-content: flex-end; gap: 0.75rem;">
                 <button data-action="closeAddRingModal" class="btn btn-secondary">Cancel</button>
-                <button id="save-ring-btn" data-action="saveNewRing" class="btn btn-primary">Save & Connect Ring</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Finish Oura connection (copy-paste flow) -->
+    <div id="oauthPasteModal" class="modal-backdrop hidden">
+        <div class="modal-content">
+            <div style="display: flex; align-items: center; justify-content: space-between;">
+                <h3 style="font-size: 1rem; font-weight: 700; color: #fff;">🔗 Finish Connecting to Oura</h3>
+                <button data-action="closePasteModal" class="btn-icon">
+                    <svg class="icon-inline" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+                </button>
+            </div>
+            <ol class="oauth-steps">
+                <li>In the Oura tab, log in (as the ring's owner) and approve access.</li>
+                <li>Oura then sends that tab to <code id="paste-redirect-uri">…/oauth/callback</code>. It will show an error such as <em>"This site can't be reached"</em>. That's expected.</li>
+                <li>Copy the <strong>full address</strong> from that tab's address bar (it contains <code>code=</code>) and paste it below within a few minutes.</li>
+            </ol>
+            <div id="paste-error" class="modal-error-alert hidden"><span id="paste-error-text"></span></div>
+            <input type="text" id="oauth-paste-input" autocomplete="off" spellcheck="false" placeholder="http://localhost:8899/oauth/callback?code=…&amp;state=…" class="input-field">
+            <div style="display: flex; justify-content: flex-end; gap: 0.75rem;">
+                <button data-action="closePasteModal" class="btn btn-secondary">Cancel</button>
+                <button id="oauth-paste-btn" data-action="completeOAuthManually" class="btn btn-primary">Finish Connecting</button>
             </div>
         </div>
     </div>
@@ -648,6 +705,14 @@
                 </div>
 
                 <div>
+                    <label style="display: block; font-size: 0.75rem; font-weight: 600; color: var(--text-secondary); margin-bottom: 0.35rem;">Oura Connection</label>
+                    <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.75rem;">
+                        <span id="settings-auth-status" style="font-size: 0.75rem; color: var(--text-secondary);">--</span>
+                        <button id="settings-oauth-btn" data-action="startOAuthForSettingsRing" class="btn btn-secondary hidden">🔗 Connect with Oura</button>
+                    </div>
+                </div>
+
+                <div id="edit-pat-row">
                     <label style="display: block; font-size: 0.75rem; font-weight: 600; color: var(--text-secondary); margin-bottom: 0.35rem;">Update Personal Access Token (Optional)</label>
                     <input type="password" id="edit-pat" autocomplete="off" spellcheck="false" placeholder="Leave empty to keep current PAT" class="input-field">
                 </div>

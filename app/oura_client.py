@@ -4,15 +4,35 @@ import logging
 from datetime import date, datetime, timedelta
 from typing import Dict, Any, Optional
 
+from app.version import USER_AGENT
+
 logger = logging.getLogger("oura_tracker.oura_client")
 
 BASE_URL = "https://api.ouraring.com/v2/usercollection"
+
+def parse_battery_item(item: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Normalises one ring_battery_level sample. Returns None for unusable rows."""
+    lvl = item.get("level")
+    if lvl is None:
+        lvl = item.get("battery_level", item.get("battery_percentage"))
+    timestamp = item.get("timestamp") or item.get("datetime")
+    if not isinstance(lvl, (int, float)) or isinstance(lvl, bool) or lvl <= 0 or not timestamp:
+        return None
+    # Oura reports explicit charging / in_charger flags; prefer them over guessing.
+    if item.get("charging"):
+        status = "charging"
+    elif item.get("in_charger"):
+        status = "full" if lvl >= 100 else "charging"
+    else:
+        status = item.get("battery_status") or "normal"
+    return {"battery_level": int(lvl), "battery_status": status, "timestamp": timestamp}
+
 
 class OuraClient:
     def __init__(self, pat_token: Optional[str] = None):
         self.pat_token = pat_token or os.getenv("OURA_PAT")
         if not self.pat_token:
-            logger.warning("OURA_PAT is not set. Oura API calls will fail until token is provided.")
+            logger.debug("OURA_PAT is not set; rings use their own stored tokens.")
 
     def _get_headers(self, token_override: Optional[str] = None) -> Dict[str, str]:
         token = token_override or self.pat_token
@@ -20,7 +40,8 @@ class OuraClient:
             raise ValueError("Oura Personal Access Token (OURA_PAT) is required.")
         return {
             "Authorization": f"Bearer {token}",
-            "Content-Type": "application/json"
+            "Accept": "application/json",
+            "User-Agent": USER_AGENT,  # Oura rejects requests without a User-Agent
         }
 
     async def validate_token(self, token: str) -> Dict[str, Any]:
@@ -198,18 +219,16 @@ class OuraClient:
                                 chunk_has_data = True
                                 
                             for item in items_list:
-                                lvl = item.get("battery_level") or item.get("battery_percentage") or item.get("level")
-                                if lvl is not None and isinstance(lvl, (int, float)) and lvl > 0:
-                                    parsed_items.append({
-                                        "battery_level": int(lvl),
-                                        "battery_status": item.get("battery_status", "normal"),
+                                row = parse_battery_item(item)
+                                if row:
+                                    row.update({
                                         "firmware_version": latest_config.get("firmware_version", item.get("firmware_version", "N/A")),
                                         "hardware_type": formatted_hw,
                                         "color": color.lower() if color else "stealth",
                                         "set_up_at": setup_at,
-                                        "timestamp": item.get("timestamp") or item.get("datetime") or item.get("day") or now.isoformat()
                                     })
-                            
+                                    parsed_items.append(row)
+
                             next_token = battery_data.get("next_token")
                             if not next_token:
                                 break

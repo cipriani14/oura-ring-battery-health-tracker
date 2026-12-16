@@ -30,7 +30,12 @@ class RingDevice(Base):
     color_tag = Column(String(20), default="teal", nullable=False)
     purchase_date = Column(String(20), nullable=True)  # e.g. "2024-10"
     target_days = Column(Float, default=7.0, nullable=False)
-    pat_token = Column(String(255), nullable=False)
+    # Encrypted access token: a Personal Access Token, or an OAuth access token.
+    pat_token = Column(String(1024), nullable=False)
+    auth_type = Column(String(10), default="pat", nullable=False)  # "pat" | "oauth"
+    refresh_token = Column(String(1024), nullable=True)             # encrypted, OAuth only
+    token_expires_at = Column(DateTime, nullable=True)              # OAuth access-token expiry (UTC)
+    auth_status = Column(String(30), nullable=True)                 # None | "reauth_required"
     hardware_type = Column(String(100), nullable=True)
     firmware_version = Column(String(50), nullable=True)
     is_active = Column(Boolean, default=True)
@@ -98,6 +103,15 @@ def init_db():
             if "target_days" not in cols_r:
                 conn.execute(text("ALTER TABLE ring_devices ADD COLUMN target_days FLOAT DEFAULT 7.0;"))
                 conn.commit()
+            for col, ddl in (
+                ("auth_type", "VARCHAR(10) NOT NULL DEFAULT 'pat'"),
+                ("refresh_token", "VARCHAR(1024)"),
+                ("token_expires_at", "DATETIME"),
+                ("auth_status", "VARCHAR(30)"),
+            ):
+                if col not in cols_r:
+                    conn.execute(text(f"ALTER TABLE ring_devices ADD COLUMN {col} {ddl};"))
+                    conn.commit()
 
         # Seed primary ring if PAT exists in environment and no rings registered
         from app.security import encrypt_token

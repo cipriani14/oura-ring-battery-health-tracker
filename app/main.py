@@ -8,12 +8,13 @@ from collections import defaultdict
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from typing import Dict, Optional
+from urllib.parse import parse_qs, quote, urlsplit
 
 import httpx
 from fastapi import FastAPI, Depends, HTTPException, Query, Request, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -23,11 +24,31 @@ from app.analytics import NOMINAL_DRAIN_RATE, build_csv, compute_discharge_rate,
 from app.database import init_db, get_db, BatteryLog, ChargeEvent, RingDevice, SessionLocal
 from app.oura_client import OuraClient
 from app.security import encrypt_token, decrypt_token
+from app.version import APP_VERSION
+from app import oura_oauth
 
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO").upper())
 logger = logging.getLogger("oura_battery_tracker")
 
-APP_VERSION = "v1.1.0"
+
+class _RedactSecretsFilter(logging.Filter):
+    """Masks credentials that can appear in logged URLs (e.g. Oura's token revoke call)."""
+    _pattern = re.compile(r"((?:access_token|refresh_token|code|client_secret)=)[^&\s\"']+", re.IGNORECASE)
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            message = record.getMessage()
+        except Exception:
+            return True
+        redacted = self._pattern.sub(r"\1[REDACTED]", message)
+        if redacted != message:
+            record.msg, record.args = redacted, None
+        return True
+
+
+for _name in ("httpx", "httpcore", "uvicorn.access"):
+    logging.getLogger(_name).addFilter(_RedactSecretsFilter())
+
 GITHUB_REPO = "cipriani14/oura-ring-battery-health-tracker"
 RELEASES_URL = f"https://github.com/{GITHUB_REPO}/releases"
 _release_cache = {"data": None, "timestamp": None}
@@ -267,10 +288,54 @@ def merge_contiguous_charge_events(ring_id: int, db: Session) -> int:
         return 0
 
 
+async def get_access_token(ring: RingDevice, db: Session) -> str:
+    """Returns a usable access token, refreshing OAuth tokens shortly before expiry.
+
+    Oura refresh tokens are single-use, so the new pair is committed immediately.
+    Callers run under the ring's sync lock, so two refreshes never race.
+    """
+    if (ring.auth_type or "pat") != "oauth":
+        return decrypt_token(ring.pat_token)
+    if ring.auth_status == "reauth_required":
+        return ""
+    if not oura_oauth.needs_refresh(ring.token_expires_at):
+        return decrypt_token(ring.pat_token)
+
+    cfg = oura_oauth.load_config()
+    refresh = decrypt_token(ring.refresh_token)
+    if not cfg.enabled or not refresh:
+        logger.warning(f"Ring '{ring.label}': OAuth token expired and cannot be refreshed (missing client config or refresh token).")
+        if not refresh:
+            ring.auth_status = "reauth_required"
+            db.commit()
+        return ""
+    try:
+        tokens = await oura_oauth.refresh_tokens(cfg, refresh)
+    except oura_oauth.OAuthError as e:
+        logger.warning(f"Ring '{ring.label}': token refresh failed: {e}")
+        if e.reauth:
+            ring.auth_status = "reauth_required"
+            db.commit()
+        return ""
+    _store_oauth_tokens(ring, tokens)
+    db.commit()
+    logger.info(f"Refreshed Oura access token for ring '{ring.label}'.")
+    return tokens.access_token
+
+
+def _store_oauth_tokens(ring: RingDevice, tokens: "oura_oauth.TokenSet") -> None:
+    ring.auth_type = "oauth"
+    ring.pat_token = encrypt_token(tokens.access_token)
+    if tokens.refresh_token:
+        ring.refresh_token = encrypt_token(tokens.refresh_token)
+    ring.token_expires_at = tokens.expires_at
+    ring.auth_status = None
+
+
 async def backfill_ring_history(ring: RingDevice, db: Session, days_back: Optional[int] = None) -> int:
     """Fetch battery history from the Oura API (full history when days_back is None) into SQLite."""
     try:
-        plain_token = decrypt_token(ring.pat_token)
+        plain_token = await get_access_token(ring, db)
         if not plain_token:
             logger.warning(f"Ring '{ring.label}' has no usable token; skipping sync.")
             return 0
@@ -516,7 +581,9 @@ async def get_rings(db: Session = Depends(get_db)):
             "battery_status": latest_log.battery_status if latest_log else "normal",
             "is_charging": latest_log.is_charging if latest_log else False,
             "last_synced": _iso(latest_log.timestamp) if latest_log else None,
-            "created_at": _iso(r.created_at)
+            "created_at": _iso(r.created_at),
+            "auth_type": r.auth_type or "pat",
+            "needs_reauth": r.auth_status == "reauth_required",
         })
     return {"rings": result}
 
@@ -597,6 +664,10 @@ async def update_ring(ring_id: int, payload: RingUpdate, db: Session = Depends(g
         if not validation.get("valid"):
             raise HTTPException(status_code=400, detail=validation.get("error", "Invalid PAT token."))
         ring.pat_token = encrypt_token(payload.pat)
+        ring.auth_type = "pat"
+        ring.refresh_token = None
+        ring.token_expires_at = None
+        ring.auth_status = None
 
     db.commit()
     db.refresh(ring)
@@ -621,10 +692,140 @@ async def delete_ring(ring_id: int, db: Session = Depends(get_db)):
     if not ring:
         raise HTTPException(status_code=404, detail="Ring device not found.")
 
+    if ring.auth_type == "oauth":
+        access = decrypt_token(ring.pat_token)
+        if access:
+            await oura_oauth.revoke(access)
     ring.is_active = False
     ring.pat_token = ""  # don't keep credentials for removed rings
+    ring.refresh_token = None
+    ring.token_expires_at = None
     db.commit()
     return {"message": f"Ring '{ring.label}' removed."}
+
+
+# ---------------------------------------------------------------------------
+# Oura OAuth2 ("Connect with Oura")
+# ---------------------------------------------------------------------------
+class OAuthStart(BaseModel):
+    label: str = Field(default="Oura Ring", max_length=200)
+    emoji: str = Field(default="💍", max_length=32)
+    color_tag: str = Field(default="teal", max_length=20)
+    ring_id: Optional[int] = None  # reconnect / convert an existing ring
+
+    @field_validator("label")
+    @classmethod
+    def _label(cls, v: str) -> str:
+        return _clean_text(v, 100) or "Oura Ring"
+
+    @field_validator("emoji")
+    @classmethod
+    def _emoji(cls, v: str) -> str:
+        return _clean_text(v, 10) or "💍"
+
+    @field_validator("color_tag")
+    @classmethod
+    def _color(cls, v: str) -> str:
+        v = v.strip().lower() or "teal"
+        if v not in ALLOWED_COLOR_TAGS:
+            raise ValueError(f"color_tag must be one of: {', '.join(sorted(ALLOWED_COLOR_TAGS))}")
+        return v
+
+
+class OAuthComplete(BaseModel):
+    redirect_url: str = Field(min_length=10, max_length=4096)
+
+
+def _redirect_uri(request: Request, cfg: "oura_oauth.OAuthConfig") -> str:
+    if cfg.redirect_uri:
+        return cfg.redirect_uri
+    base = str(request.base_url).rstrip("/")
+    return base + oura_oauth.CALLBACK_PATH
+
+
+@app.get("/api/oauth/config")
+async def oauth_config(request: Request):
+    cfg = oura_oauth.load_config()
+    return {
+        "enabled": cfg.enabled,
+        "redirect_uri": _redirect_uri(request, cfg),
+        "redirect_uri_configured": bool(cfg.redirect_uri),
+    }
+
+
+@app.post("/api/oauth/start")
+async def oauth_start(payload: OAuthStart, request: Request, db: Session = Depends(get_db)):
+    """Returns the Oura authorization URL the browser should be sent to."""
+    cfg = oura_oauth.load_config()
+    if not cfg.enabled:
+        raise HTTPException(status_code=400, detail="Oura OAuth is not configured. Set OURA_CLIENT_ID and OURA_CLIENT_SECRET.")
+    if payload.ring_id is not None and not _get_ring(db, payload.ring_id):
+        raise HTTPException(status_code=404, detail="Ring profile not found.")
+    url = oura_oauth.build_authorize_url(
+        cfg, _redirect_uri(request, cfg),
+        label=payload.label, emoji=payload.emoji, color_tag=payload.color_tag, ring_id=payload.ring_id,
+    )
+    return {"authorize_url": url}
+
+
+async def _finish_oauth(code: Optional[str], state: Optional[str], error: Optional[str], db: Session) -> RingDevice:
+    pending = oura_oauth.pending_store.pop(state)
+    if error:
+        raise oura_oauth.OAuthError("Access was not granted on Oura's page." if error == "access_denied"
+                                    else "Oura reported an authorization error. Please try again.")
+    if pending is None:
+        raise oura_oauth.OAuthError("This authorization link has expired or was already used. Please start again.")
+    if not code or len(code) > 512:
+        raise oura_oauth.OAuthError("Oura did not return an authorization code.")
+
+    cfg = oura_oauth.load_config()
+    try:
+        tokens = await oura_oauth.exchange_code(cfg, code, pending)
+    except oura_oauth.OAuthError as e:
+        if not e.reauth:  # network blip / 5xx: let the user simply retry
+            oura_oauth.pending_store.restore(state, pending)
+        raise
+
+    if pending.ring_id is not None:
+        ring = _get_ring(db, pending.ring_id)
+        if not ring:
+            raise oura_oauth.OAuthError("The ring being reconnected no longer exists.")
+    else:
+        ring = RingDevice(label=pending.label, emoji=pending.emoji, color_tag=pending.color_tag,
+                          purchase_date="", target_days=7.0, pat_token="",
+                          hardware_type="Oura Ring", firmware_version="Latest", is_active=True)
+        db.add(ring)
+    _store_oauth_tokens(ring, tokens)
+    db.commit()
+    db.refresh(ring)
+
+    # Initial (or catch-up) history sync; also fills in hardware metadata.
+    _last_sync_attempt.pop(ring.id, None)
+    await sync_ring(ring, db, days_back=None)
+    return ring
+
+
+@app.get(oura_oauth.CALLBACK_PATH, include_in_schema=False)
+async def oauth_callback(code: Optional[str] = None, state: Optional[str] = None,
+                         error: Optional[str] = None, db: Session = Depends(get_db)):
+    """Oura redirects here after the user approves (or denies) access."""
+    try:
+        ring = await _finish_oauth(code, state, error, db)
+    except oura_oauth.OAuthError as e:
+        return RedirectResponse(f"/?oauth_error={quote(str(e))}", status_code=303)
+    return RedirectResponse(f"/?oauth=connected&ring_id={ring.id}", status_code=303)
+
+
+@app.post("/api/oauth/complete")
+async def oauth_complete(payload: OAuthComplete, db: Session = Depends(get_db)):
+    """Manual fallback: paste the full URL Oura redirected to (when it couldn't load)."""
+    query = parse_qs(urlsplit(payload.redirect_url.strip()).query)
+    first = lambda k: (query.get(k) or [None])[0]
+    try:
+        ring = await _finish_oauth(first("code"), first("state"), first("error"), db)
+    except oura_oauth.OAuthError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"message": f"Connected '{ring.label}' with Oura.", "ring": {"id": ring.id, "label": ring.label}}
 
 
 def _recent_discharge_rate(db: Session, ring_id: int) -> Optional[float]:
@@ -737,6 +938,8 @@ async def get_battery_metrics(ring_id: Optional[int] = Query(None), db: Session 
         "hardware_type": (latest_db.hardware_type if latest_db else None) or ring.hardware_type or "Oura Ring",
         "last_synced": _iso(latest_db.timestamp) if latest_db else None,
         "activation_date": activation_date,
+        "auth_type": ring.auth_type or "pat",
+        "needs_reauth": ring.auth_status == "reauth_required",
         "is_mock": False
     }
 
