@@ -15,6 +15,7 @@
     let selectedColorTag = "teal";
     let toastTimer = null;
     let lastActivationKey = null;
+    let oauthConfig = { enabled: false, redirect_uri: "" };
 
     const COLOR_VARS = {
         teal: "var(--teal-400)",
@@ -210,6 +211,14 @@
             $("card-drain-badge").innerHTML = data.is_calculated
                 ? `<span class="badge-tag tag-emerald">Measured Rate</span> <span style="color: var(--text-muted);">Target: ${escapeHtml((100 / target).toFixed(1))}%/day (${escapeHtml(target)}d)</span>`
                 : `<span class="badge-tag tag-blue">Standard Target (~7d)</span>`;
+
+            const reauth = $("reauth-banner");
+            if (data.needs_reauth) {
+                $("reauth-ring-name").textContent = `${data.emoji || "💍"} ${data.label || "this ring"}`;
+                reauth.classList.remove("hidden");
+            } else {
+                reauth.classList.add("hidden");
+            }
 
             $("card-health-rating").textContent = fmt(data.battery_health_rating);
             $("card-hardware").textContent = data.hardware_type || "Oura Ring";
@@ -573,6 +582,17 @@
         $("edit-ring-label").value = ring.label || "";
         $("edit-target-days").value = ring.target_days || 7;
         $("edit-pat").value = "";
+        const status = $("settings-auth-status");
+        const oauthBtn = $("settings-oauth-btn");
+        if (ring.auth_type === "oauth") {
+            status.textContent = ring.needs_reauth ? "⚠️ Oura login expired. Reconnect needed." : "✅ Connected with Oura login (OAuth)";
+            oauthBtn.textContent = "🔗 Reconnect with Oura";
+        } else {
+            status.textContent = "Personal Access Token (deprecated by Oura)";
+            oauthBtn.textContent = "🔗 Switch to Oura login";
+        }
+        oauthBtn.classList.toggle("hidden", !oauthConfig.enabled);
+        oauthBtn.disabled = false;
         selectEditEmoji(ring.emoji || "💍");
         selectColorTag(ring.color_tag || "teal");
     }
@@ -668,7 +688,110 @@
             errorBox.classList.remove("hidden");
         } finally {
             btn.disabled = false;
-            btn.textContent = "Save & Connect Ring";
+            btn.textContent = "Save with Token";
+        }
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* Oura OAuth ("Connect with Oura")                                    */
+    /* ------------------------------------------------------------------ */
+    async function loadOAuthConfig() {
+        try {
+            oauthConfig = await apiFetch("/api/oauth/config");
+        } catch (e) {
+            oauthConfig = { enabled: false, redirect_uri: "" };
+        }
+        $("oauth-section").classList.toggle("hidden", !oauthConfig.enabled);
+        $("oauth-setup-hint").classList.toggle("hidden", oauthConfig.enabled);
+        $("oauth-redirect-uri").textContent = oauthConfig.redirect_uri || "";
+        // Without OAuth, the token form is the only option, so show it expanded.
+        $("pat-details").open = !oauthConfig.enabled;
+    }
+
+    async function beginOAuth(body, button) {
+        if (button) { button.disabled = true; button.dataset.label = button.textContent; button.textContent = "Opening Oura..."; }
+        try {
+            const data = await apiFetch("/api/oauth/start", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(body),
+            });
+            const url = String(data.authorize_url || "");
+            if (!url.startsWith("https://cloud.ouraring.com/")) throw new Error("Unexpected authorization URL.");
+            window.location.assign(url);
+        } catch (e) {
+            if (button) { button.disabled = false; button.textContent = button.dataset.label; }
+            showToast(e.message, "error");
+            const errorBox = $("modal-error");
+            if (!$("addRingModal").classList.contains("hidden")) {
+                $("modal-error-text").textContent = e.message;
+                errorBox.classList.remove("hidden");
+            }
+        }
+    }
+
+    function startOAuthNew() {
+        const label = $("ring-label-input").value.trim() || "Oura Ring";
+        beginOAuth({ label, emoji: selectedNewEmoji }, $("oauth-connect-btn"));
+    }
+
+    function startOAuthReconnect() {
+        const ring = currentRingsList.find((r) => r.id === activeRingId);
+        if (!ring) return;
+        beginOAuth({ label: ring.label, emoji: ring.emoji, color_tag: ring.color_tag, ring_id: ring.id });
+    }
+
+    function startOAuthForSettingsRing() {
+        const ringId = parseInt($("settings-ring-select").value, 10);
+        const ring = currentRingsList.find((r) => r.id === ringId);
+        if (!ring) return;
+        beginOAuth({ label: ring.label, emoji: ring.emoji, color_tag: ring.color_tag, ring_id: ring.id }, $("settings-oauth-btn"));
+    }
+
+    async function completeOAuthManually() {
+        const input = $("oauth-paste-input");
+        const btn = $("oauth-paste-btn");
+        const value = input.value.trim();
+        if (!value.includes("code=") && !value.includes("error=")) {
+            $("modal-error-text").textContent = "Paste the full address Oura sent you to. It should contain \"code=\".";
+            $("modal-error").classList.remove("hidden");
+            return;
+        }
+        btn.disabled = true;
+        btn.textContent = "Connecting...";
+        try {
+            const data = await apiFetch("/api/oauth/complete", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ redirect_url: value }),
+            });
+            input.value = "";
+            closeAddRingModal();
+            showToast(data.message || "Connected with Oura!");
+            await fetchRings();
+            if (data.ring && data.ring.id) selectRing(data.ring.id);
+        } catch (e) {
+            $("modal-error-text").textContent = e.message;
+            $("modal-error").classList.remove("hidden");
+        } finally {
+            btn.disabled = false;
+            btn.textContent = "Finish";
+        }
+    }
+
+    /** Handles ?oauth=connected / ?oauth_error=… after Oura redirects back. */
+    function consumeOAuthResult() {
+        const params = new URLSearchParams(window.location.search);
+        const connected = params.get("oauth") === "connected";
+        const error = params.get("oauth_error");
+        const ringId = parseInt(params.get("ring_id"), 10);
+        if (!connected && !error) return;
+        window.history.replaceState(null, "", window.location.pathname);
+        if (connected) {
+            if (ringId) localStorage.setItem("selected_ring_id", String(ringId));
+            showToast("Connected with Oura! History is synced.");
+        } else {
+            showToast(error, "error");
         }
     }
 
@@ -680,6 +803,7 @@
         deleteCurrentRingProfile, exportCsvData, openAddRingModal, openSettingsModal,
         refreshBatteryData, saveNewRing, saveRingSettings, selectColorTag, selectEditEmoji,
         selectNewEmoji, switchSettingsTab, toggleDrainTooltip, triggerBackfill,
+        startOAuthNew, startOAuthReconnect, startOAuthForSettingsRing, completeOAuthManually,
     };
     const CHANGE_ACTIONS = { loadSettingsForSelectedRing, onDrainDaysChange, onHistoryDaysChange, onRingSelectionChange };
 
@@ -717,12 +841,16 @@
             closeSettingsModal();
             $("drain-tooltip-popover").classList.add("hidden");
         } else if (e.key === "Enter" && !$("addRingModal").classList.contains("hidden") && e.target.tagName === "INPUT") {
-            saveNewRing();
+            if (e.target.id === "pat-input") saveNewRing();
+            else if (e.target.id === "oauth-paste-input") completeOAuthManually();
+            else if (oauthConfig.enabled) startOAuthNew();
         }
     });
 
     document.addEventListener("DOMContentLoaded", async () => {
         initCharts();
+        consumeOAuthResult();
+        loadOAuthConfig();
         await fetchRings();
         refreshBatteryData();
         // Refresh every minute, but only while the tab is visible.

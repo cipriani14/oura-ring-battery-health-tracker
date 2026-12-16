@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+### ✨ Connect with Oura (OAuth2)
+Oura has deprecated Personal Access Tokens and no longer lets people create new ones (#1). Rings can now connect through Oura's OAuth2 login:
+- A **Connect with Oura** button in *Add Ring*, with authorization-code flow, PKCE and single-use `state`.
+- Access tokens renew automatically, and Oura's single-use refresh tokens are saved immediately after each renewal.
+- A **Reconnect with Oura** banner appears if Oura revokes access.
+- Existing token-based rings keep working, and can be switched to the new login from Settings.
+- A manual fallback, for when Oura won't redirect back to a local address: paste the redirect URL into the app.
+- Removing an OAuth ring revokes its access token with Oura.
+- New settings: `OURA_CLIENT_ID`, `OURA_CLIENT_SECRET`, `OURA_REDIRECT_URI`, `OURA_OAUTH_SCOPES`.
+
+### 🐛 Fixes
+- Uses Oura's own `charging` and `in_charger` flags for battery samples, so charging periods are excluded from drain-rate measurements accurately.
+- Sends an explicit `User-Agent`, which the Oura API now requires.
+- Battery samples without a timestamp are skipped instead of being stamped with the current time.
+
 ## v1.1.0 — 2026-12-16
 
 A security-focused release. Upgrading is recommended for everyone.
