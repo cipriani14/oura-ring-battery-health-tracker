@@ -1,7 +1,7 @@
 # Oura Ring Battery Health & Power Tracker
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Version-v1.0.1-teal.svg" alt="Version: v1.0.1">
+  <img src="https://img.shields.io/badge/Version-v1.1.0-teal.svg" alt="Version: v1.1.0">
   <img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT">
   <img src="https://img.shields.io/badge/Python-3.11+-3776AB?logo=python&logoColor=white" alt="Python 3.11+">
   <img src="https://img.shields.io/badge/FastAPI-0.100+-009688?logo=fastapi&logoColor=white" alt="FastAPI">
@@ -33,7 +33,7 @@ A specialized, lightweight web application built to monitor, analyze, and diagno
 - **💍 Multi-Ring Support**: Manage and monitor multiple Oura rings simultaneously with custom labels, emojis, color tags, purchase dates, and individual target runtimes.
 - **🔒 Token Encryption at Rest**: Oura Personal Access Tokens are encrypted in SQLite with Fernet (AES + HMAC) and are never returned by the API. Removing a ring erases its token.
 - **🔑 Optional Login**: Set `AUTH_PASSWORD` to protect the dashboard and API with a username and password.
-- **🚀 Automatic GitHub Release Update Checker**: Built-in `v1.0.1` versioning that notifies you directly in the dashboard when a new release tag is published on GitHub.
+- **🚀 Automatic GitHub Release Update Checker**: Notifies you directly in the dashboard when a new release tag is published on GitHub.
 - **🛡️ 100% Self-Hosted & Private**: Runs locally on your machine, server, or Docker container with persistent SQLite storage (`oura_tracker.db`).
 
 ---
@@ -152,7 +152,7 @@ Because Oura syncs battery updates when your phone connects to the ring, the app
 - **Use HTTPS** if you reach the app over the internet: put it behind a reverse proxy such as Caddy, Traefik or Nginx Proxy Manager. Basic auth over plain HTTP sends the password unencrypted.
 - **Back up `data/`** as a whole: it holds both the database and the generated encryption key.
 - The container runs as an unprivileged user, and the page loads no third-party scripts (Chart.js is bundled locally) under a strict Content-Security-Policy.
-- Upgrading from v1.0.1: stored tokens are re-encrypted automatically on first start. If you had set a custom `SECRET_KEY`, keep it set.
+- Upgrading from v1.0.1 or earlier: stored tokens are re-encrypted automatically on first start. If you had set a custom `SECRET_KEY`, keep it set.
 
 Found a vulnerability? Please report it privately via [GitHub Security Advisories](https://github.com/cipriani14/oura-ring-battery-health-tracker/security/advisories/new) rather than a public issue.
 

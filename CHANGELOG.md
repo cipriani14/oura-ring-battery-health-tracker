@@ -1,0 +1,46 @@
+# Changelog
+
+## v1.1.0 — 2026-12-16
+
+A security-focused release. Upgrading is recommended for everyone.
+
+### ⚠️ Before you upgrade
+- **Back up your `data/` folder.** On first start, stored Oura tokens are re-encrypted in a new format that older versions can't read. To roll back, restore this backup along with the old code.
+- **Rebuild the container** (`docker compose up -d --build`). The app code is now built into the image instead of mounted from the host, so editing files on the server has no effect until you rebuild.
+- **Set `AUTH_PASSWORD`** in `.env` if anything other than the host itself can reach the app.
+- If you started the app under a custom Compose project name, add `COMPOSE_PROJECT_NAME=<that name>` to `.env`. Otherwise the new container's name conflicts with the old one.
+- After upgrading, back up `data/` again: it now also holds the encryption key (`.oura_tracker_secret.key`).
+
+### 🔒 Security
+- Stored Oura tokens are now encrypted with Fernet (AES + HMAC). The old scheme was a reversible XOR with a publicly known default key. Existing tokens are migrated automatically.
+- Optional dashboard login (HTTP Basic auth) via `AUTH_PASSWORD` / `AUTH_USERNAME`, with lockout after repeated failed attempts.
+- Fixed stored cross-site scripting (XSS) through ring labels. All page scripts now run under a strict Content-Security-Policy.
+- Cross-site requests can no longer make changes (CSRF protection). Optional `ALLOWED_HOSTS` protects against DNS rebinding.
+- Chart.js is bundled locally instead of loaded from an unpinned CDN.
+- Ring input is validated, and the CSV export can no longer carry spreadsheet formulas.
+- Removing a ring now erases its stored token.
+- Syncs are throttled per ring, so the Oura API can't be hammered.
+- The container runs as an unprivileged user with Linux capabilities dropped.
+- API docs are off by default (`ENABLE_API_DOCS=true` turns them on), and security headers are added to every response.
+
+### 🐛 Fixes
+- No longer stores a made-up 85% reading when the Oura API returns no data.
+- The hourly sync fetches only the last 7 days instead of re-downloading the full history.
+- The drain rate leaves out charging periods, so a top-up no longer hides the real rate. Days with no data show as gaps instead of repeating the previous day.
+- Custom date ranges now filter the history and drain-rate charts.
+- Fixed a JavaScript error on every dashboard refresh, and fixed the colour picker in Settings.
+- The dashboard shows `--` instead of placeholder numbers when there's no data.
+- `.env` is now loaded when running without Docker.
+- `check_oura_api.py` now sends the real token instead of the encrypted one.
+
+### ✨ Improvements
+- Ring comparison table, shown when two or more rings are registered.
+- Editable target battery life per ring.
+- Keyboard and click-outside closing for dialogs, plus a better layout on narrow screens.
+- Faster history sync for large backfills.
+- New settings: `UPDATE_CHECK`, `ALLOWED_ORIGINS`, `LOG_LEVEL`.
+- Automated test suite with GitHub Actions CI.
+
+## v1.0.1
+
+Charge session merger, battery metrics, and GitHub update checker.
