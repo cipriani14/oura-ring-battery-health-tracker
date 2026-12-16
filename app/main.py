@@ -30,6 +30,25 @@ from app import oura_oauth
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO").upper())
 logger = logging.getLogger("oura_battery_tracker")
 
+
+class _RedactSecretsFilter(logging.Filter):
+    """Masks credentials that can appear in logged URLs (e.g. Oura's token revoke call)."""
+    _pattern = re.compile(r"((?:access_token|refresh_token|code|client_secret)=)[^&\s\"']+", re.IGNORECASE)
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            message = record.getMessage()
+        except Exception:
+            return True
+        redacted = self._pattern.sub(r"\1[REDACTED]", message)
+        if redacted != message:
+            record.msg, record.args = redacted, None
+        return True
+
+
+for _name in ("httpx", "httpcore", "uvicorn.access"):
+    logging.getLogger(_name).addFilter(_RedactSecretsFilter())
+
 GITHUB_REPO = "cipriani14/oura-ring-battery-health-tracker"
 RELEASES_URL = f"https://github.com/{GITHUB_REPO}/releases"
 _release_cache = {"data": None, "timestamp": None}

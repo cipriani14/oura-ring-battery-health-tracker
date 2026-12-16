@@ -245,3 +245,16 @@ def test_transient_exchange_failure_can_be_retried(oauth_client, monkeypatch):
 
 async def oauth_client_exchange_reject(cfg, code, pending):
     raise oura_oauth.OAuthError("rejected", reauth=True)
+
+
+def test_secrets_redacted_from_logs(caplog):
+    import logging
+    import app.main  # noqa: F401  (installs the filter)
+
+    with caplog.at_level(logging.INFO, logger="httpx"):
+        logging.getLogger("httpx").info('HTTP Request: %s %s "%s"', "GET",
+                                        "https://api.ouraring.com/oauth/revoke?access_token=SECRETTOKEN123", "HTTP/1.1 200 OK")
+        logging.getLogger("httpx").info("GET /oauth/callback?code=AUTHCODE999&state=abc")
+    text = caplog.text
+    assert "SECRETTOKEN123" not in text and "AUTHCODE999" not in text
+    assert "access_token=[REDACTED]" in text and "state=abc" in text
