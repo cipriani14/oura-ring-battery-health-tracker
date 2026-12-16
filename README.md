@@ -123,7 +123,7 @@ Oura has **deprecated Personal Access Tokens**: new ones can no longer be create
    http://localhost:8899/oauth/callback
    ```
    This works even though the tracker runs on another machine (see step 4). If the tracker is behind HTTPS (a reverse proxy), use that address instead, e.g. `https://oura.example.com/oauth/callback`, and connecting completes automatically.
-3. **Scopes:** tick only what the tracker needs, which is **Ring Configuration**. If syncing later fails with *401/403* in the logs, also tick **Personal** and **Daily**, then reconnect.
+3. **Scopes:** tick only **Ring Configuration**. That's all the tracker needs: it covers both ring details and battery history. On Oura's consent screen, switch on *Ring configuration settings* and click **Allow**.
 4. Copy the **client ID** and **client secret** into `.env`, with the same redirect URI:
    ```env
    OURA_CLIENT_ID=your_client_id

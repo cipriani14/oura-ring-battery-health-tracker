@@ -593,6 +593,8 @@
         }
         oauthBtn.classList.toggle("hidden", !oauthConfig.enabled);
         oauthBtn.disabled = false;
+        // Rings on the Oura login don't use a PAT; hide the field to avoid confusion.
+        $("edit-pat-row").classList.toggle("hidden", ring.auth_type === "oauth");
         selectEditEmoji(ring.emoji || "💍");
         selectColorTag(ring.color_tag || "teal");
     }

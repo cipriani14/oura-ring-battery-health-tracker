@@ -10,7 +10,7 @@ Oura has deprecated Personal Access Tokens and no longer lets people create new 
 - Existing token-based rings keep working, and can be switched to the new login from Settings.
 - Works without HTTPS: Oura only accepts `http://` redirects to `localhost`, so with `http://localhost:8899/oauth/callback` Oura opens in a new tab and you paste the resulting address back into the dashboard. Behind HTTPS, it completes automatically.
 - Removing an OAuth ring revokes its access token with Oura.
-- New settings: `OURA_CLIENT_ID`, `OURA_CLIENT_SECRET`, `OURA_REDIRECT_URI`, `OURA_OAUTH_SCOPES` (blank by default, so the scopes ticked in Oura's developer portal apply).
+- New settings: `OURA_CLIENT_ID`, `OURA_CLIENT_SECRET`, `OURA_REDIRECT_URI`, `OURA_OAUTH_SCOPES` (blank by default, so the scopes ticked in Oura's developer portal apply). Only the **Ring Configuration** scope is needed.
 
 ### 🐛 Fixes
 - Uses Oura's own `charging` and `in_charger` flags for battery samples, so charging periods are excluded from drain-rate measurements accurately.
