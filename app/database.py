@@ -1,7 +1,10 @@
 import os
+import logging
 from datetime import datetime
 from sqlalchemy import create_engine, Column, Integer, Float, String, DateTime, Boolean, ForeignKey, text
 from sqlalchemy.orm import declarative_base, sessionmaker
+
+logger = logging.getLogger("oura_tracker.database")
 
 DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./oura_tracker.db")
 
@@ -118,14 +121,19 @@ def init_db():
             db.query(ChargeEvent).filter(ChargeEvent.ring_id.is_(None)).update({"ring_id": 1})
             db.commit()
 
-        # Encrypt any existing unencrypted PAT tokens in database
+        # Upgrade plaintext / legacy (XOR "enc_v1") tokens to Fernet "enc_v2"
+        from app.security import decrypt_token, is_current_format
         rings = db.query(RingDevice).all()
         for r in rings:
-            if r.pat_token and not r.pat_token.startswith("enc_v1:"):
-                r.pat_token = encrypt_token(r.pat_token)
+            if r.pat_token and not is_current_format(r.pat_token):
+                plain = decrypt_token(r.pat_token)
+                if plain:
+                    r.pat_token = encrypt_token(plain)
+                else:
+                    logger.warning("Could not migrate stored token for ring id %s; re-enter it in Settings.", r.id)
         db.commit()
     except Exception as e:
-        print(f"Database migration notice: {e}")
+        logger.warning(f"Database migration notice: {e}")
     finally:
         db.close()
 

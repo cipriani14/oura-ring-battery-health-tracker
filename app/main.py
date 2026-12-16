@@ -1,32 +1,100 @@
 import os
-import io
-import csv
+import re
 import asyncio
 import logging
+import unicodedata
+from bisect import bisect_left
+from collections import defaultdict
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
-from typing import Dict, Any, List, Optional
+from typing import Dict, Optional
 
+import httpx
 from fastapi import FastAPI, Depends, HTTPException, Query, Request, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from fastapi.responses import HTMLResponse
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from app import web_security
+from app.analytics import NOMINAL_DRAIN_RATE, build_csv, compute_discharge_rate, drain_status, health_rating
 from app.database import init_db, get_db, BatteryLog, ChargeEvent, RingDevice, SessionLocal
 from app.oura_client import OuraClient
-from app.security import encrypt_token, decrypt_token, mask_token
+from app.security import encrypt_token, decrypt_token
 
-logging.basicConfig(level=logging.INFO)
+logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO").upper())
 logger = logging.getLogger("oura_battery_tracker")
 
 APP_VERSION = "v1.0.1"
+GITHUB_REPO = "cipriani14/oura-ring-battery-health-tracker"
+RELEASES_URL = f"https://github.com/{GITHUB_REPO}/releases"
 _release_cache = {"data": None, "timestamp": None}
+
+
+def _env_flag(name: str, default: bool) -> bool:
+    value = os.getenv(name)
+    if value is None:
+        return default
+    return value.strip().lower() in ("1", "true", "yes", "on")
+
+
+def _poll_interval_minutes() -> int:
+    try:
+        return max(5, int(os.getenv("POLL_INTERVAL_MINUTES", "60")))
+    except ValueError:
+        return 60
+
+
+UPDATE_CHECK_ENABLED = _env_flag("UPDATE_CHECK", True)
+API_DOCS_ENABLED = _env_flag("ENABLE_API_DOCS", False)
+
+# Per-ring sync locks and throttles so the Oura API cannot be hammered by
+# concurrent requests or by the dashboard's auto-refresh.
+_sync_locks: Dict[int, asyncio.Lock] = defaultdict(asyncio.Lock)
+_last_sync_attempt: Dict[int, datetime] = {}
+MANUAL_SYNC_COOLDOWN = timedelta(seconds=60)
+AUTO_SYNC_COOLDOWN = timedelta(minutes=10)
+_background_tasks: set = set()
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    init_db()
+    logger.info("Database initialized.")
+    db = SessionLocal()
+    try:
+        for ring in db.query(RingDevice).filter(RingDevice.is_active == True).all():
+            merge_contiguous_charge_events(ring.id, db)
+    except Exception as e:
+        logger.warning(f"Startup charge consolidation notice: {e}")
+    finally:
+        db.close()
+    task = asyncio.create_task(background_battery_poller())
+    _background_tasks.add(task)
+    try:
+        yield
+    finally:
+        task.cancel()
+        _background_tasks.discard(task)
+
 
 app = FastAPI(
     title="Oura Ring Battery & Health Monitor",
-    description="Containerized app dedicated exclusively to Oura Ring battery tracking, discharge rates, and health diagnostics with multi-ring support and full historical backfill.",
-    version=APP_VERSION
+    description="Self-hosted Oura Ring battery tracking, discharge rates, and health diagnostics with multi-ring support.",
+    version=APP_VERSION,
+    lifespan=lifespan,
+    docs_url="/docs" if API_DOCS_ENABLED else None,
+    redoc_url="/redoc" if API_DOCS_ENABLED else None,
+    openapi_url="/openapi.json" if API_DOCS_ENABLED else None,
 )
+
+web_security.install(app)
+
+_allowed_hosts = [h.strip() for h in os.getenv("ALLOWED_HOSTS", "").split(",") if h.strip()]
+if _allowed_hosts:
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=_allowed_hosts)
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 templates = Jinja2Templates(directory=os.path.join(BASE_DIR, "templates"))
@@ -37,20 +105,124 @@ if os.path.exists(static_dir):
 oura_client = OuraClient()
 
 
-@app.on_event("startup")
-def on_startup():
-    init_db()
-    logger.info("Database initialized for Multi-Ring Battery Monitoring with Full Historical Backfilling.")
-    db = SessionLocal()
+# ---------------------------------------------------------------------------
+# Request validation
+# ---------------------------------------------------------------------------
+ALLOWED_COLOR_TAGS = {"teal", "emerald", "rose", "amber", "purple", "stealth"}
+_TOKEN_RE = re.compile(r"^[A-Za-z0-9._~+/=-]{8,512}$")
+
+
+def _clean_text(value: str, max_len: int) -> str:
+    # Drop control / format characters (incl. bidi overrides) and trim.
+    cleaned = "".join(ch for ch in str(value) if unicodedata.category(ch)[0] != "C" or ch == "\u200d")
+    return cleaned.strip()[:max_len]
+
+
+def _validate_token_format(token: str) -> str:
+    token = token.strip()
+    if not _TOKEN_RE.match(token):
+        raise ValueError("Personal Access Token has an invalid format.")
+    return token
+
+
+class RingCreate(BaseModel):
+    label: str = Field(default="Oura Ring", max_length=200)
+    emoji: str = Field(default="💍", max_length=32)
+    color_tag: str = Field(default="teal", max_length=20)
+    pat: str = Field(min_length=1, max_length=512)
+
+    @field_validator("label")
+    @classmethod
+    def _label(cls, v: str) -> str:
+        return _clean_text(v, 100) or "Oura Ring"
+
+    @field_validator("emoji")
+    @classmethod
+    def _emoji(cls, v: str) -> str:
+        return _clean_text(v, 10) or "💍"
+
+    @field_validator("color_tag")
+    @classmethod
+    def _color(cls, v: str) -> str:
+        v = v.strip().lower() or "teal"
+        if v not in ALLOWED_COLOR_TAGS:
+            raise ValueError(f"color_tag must be one of: {', '.join(sorted(ALLOWED_COLOR_TAGS))}")
+        return v
+
+    @field_validator("pat")
+    @classmethod
+    def _pat(cls, v: str) -> str:
+        return _validate_token_format(v)
+
+
+class RingUpdate(BaseModel):
+    label: Optional[str] = Field(default=None, max_length=200)
+    emoji: Optional[str] = Field(default=None, max_length=32)
+    color_tag: Optional[str] = Field(default=None, max_length=20)
+    target_days: Optional[float] = Field(default=None, ge=1, le=30)
+    pat: Optional[str] = Field(default=None, max_length=512)
+
+    @field_validator("label")
+    @classmethod
+    def _label(cls, v):
+        return _clean_text(v, 100) if v is not None else None
+
+    @field_validator("emoji")
+    @classmethod
+    def _emoji(cls, v):
+        return _clean_text(v, 10) if v is not None else None
+
+    @field_validator("color_tag")
+    @classmethod
+    def _color(cls, v):
+        if v is None or not v.strip():
+            return None
+        v = v.strip().lower()
+        if v not in ALLOWED_COLOR_TAGS:
+            raise ValueError(f"color_tag must be one of: {', '.join(sorted(ALLOWED_COLOR_TAGS))}")
+        return v
+
+    @field_validator("pat")
+    @classmethod
+    def _pat(cls, v):
+        if v is None or not v.strip():
+            return None
+        return _validate_token_format(v)
+
+
+def _parse_date(value: Optional[str], field: str) -> Optional[datetime]:
+    if not value:
+        return None
     try:
-        rings = db.query(RingDevice).filter(RingDevice.is_active == True).all()
-        for ring in rings:
-            merge_contiguous_charge_events(ring.id, db)
-    except Exception as e:
-        logger.warning(f"Startup charge consolidation notice: {e}")
-    finally:
-        db.close()
-    asyncio.create_task(background_battery_poller())
+        return datetime.strptime(value, "%Y-%m-%d")
+    except ValueError:
+        raise HTTPException(status_code=422, detail=f"{field} must be in YYYY-MM-DD format.")
+
+
+def _resolve_range(days: int, start_date: Optional[str], end_date: Optional[str]):
+    """Returns (start, end) UTC datetimes for a preset day count or a custom date range."""
+    start = _parse_date(start_date, "start_date")
+    end = _parse_date(end_date, "end_date")
+    if start and end:
+        if end < start:
+            raise HTTPException(status_code=422, detail="end_date must be on or after start_date.")
+        end = end + timedelta(days=1)  # inclusive end date
+        if (end - start).days > 3660:
+            raise HTTPException(status_code=422, detail="Date range is too large.")
+        return start, end
+    now = datetime.utcnow()
+    return now - timedelta(days=days), now
+
+
+def _get_ring(db: Session, ring_id: Optional[int]) -> Optional[RingDevice]:
+    query = db.query(RingDevice).filter(RingDevice.is_active == True)
+    if ring_id:
+        query = query.filter(RingDevice.id == ring_id)
+    return query.order_by(RingDevice.id.asc()).first()
+
+
+def _iso(dt: Optional[datetime]) -> Optional[str]:
+    return dt.isoformat() + "Z" if dt else None
 
 
 def merge_contiguous_charge_events(ring_id: int, db: Session) -> int:
@@ -95,167 +267,164 @@ def merge_contiguous_charge_events(ring_id: int, db: Session) -> int:
         return 0
 
 
-async def backfill_ring_history(ring: RingDevice, db: Session, days_back: int = 365) -> int:
-    """Fetch and backfill full battery history from Oura API since setup date into SQLite."""
+async def backfill_ring_history(ring: RingDevice, db: Session, days_back: Optional[int] = None) -> int:
+    """Fetch battery history from the Oura API (full history when days_back is None) into SQLite."""
     try:
         plain_token = decrypt_token(ring.pat_token)
-        live = await oura_client.get_ring_battery(token_override=plain_token, days_back=days_back)
-        items = live.get("data", [])
-        if not items:
+        if not plain_token:
+            logger.warning(f"Ring '{ring.label}' has no usable token; skipping sync.")
             return 0
+        live = await oura_client.get_ring_battery(token_override=plain_token, days_back=days_back)
 
-        # Sort items chronologically
-        items.sort(key=lambda x: str(x.get("timestamp", "")))
-        inserted = 0
-        charge_start_level = None
-        charge_start_time = None
-        charge_peak_level = None
-        charge_peak_time = None
-        prev_level = None
-        prev_time = None
+        meta = live.get("meta") or {}
+        if meta.get("hardware_type"):
+            ring.hardware_type = meta["hardware_type"]
+        if meta.get("firmware_version"):
+            ring.firmware_version = meta["firmware_version"]
+        set_up_at = meta.get("set_up_at")
+        if set_up_at and not ring.purchase_date:
+            try:
+                ring.purchase_date = datetime.fromisoformat(set_up_at.replace("Z", "+00:00")).strftime("%Y-%m-%d")
+            except ValueError:
+                pass
 
-        for item in items:
+        parsed = []
+        for item in live.get("data", []):
             lvl = item.get("battery_level", 0)
-            status = item.get("battery_status", "normal")
-            fw = item.get("firmware_version")
-            hw = item.get("hardware_type")
-            set_up_at = item.get("set_up_at", "")
             ts_str = item.get("timestamp")
-
-            if set_up_at and not ring.purchase_date:
-                try:
-                    dt_setup = datetime.fromisoformat(set_up_at.replace("Z", "+00:00"))
-                    ring.purchase_date = dt_setup.strftime("%Y-%m-%d")
-                except Exception:
-                    pass
-
             if not lvl or not ts_str:
                 continue
-
             try:
                 dt = datetime.fromisoformat(str(ts_str).replace("Z", "+00:00")).replace(tzinfo=None)
-            except Exception:
+            except ValueError:
                 continue
+            parsed.append((dt, int(lvl), item))
+        if not parsed:
+            db.commit()
+            return 0
+        parsed.sort(key=lambda x: x[0])
 
-            # Check if log already exists near this timestamp (within 10 mins)
-            existing = db.query(BatteryLog).filter(
+        # Load existing timestamps once instead of one query per sample.
+        window = timedelta(minutes=10)
+        existing_ts = sorted(
+            row[0] for row in db.query(BatteryLog.timestamp).filter(
                 BatteryLog.ring_id == ring.id,
-                BatteryLog.timestamp >= dt - timedelta(minutes=10),
-                BatteryLog.timestamp <= dt + timedelta(minutes=10)
-            ).first()
+                BatteryLog.timestamp >= parsed[0][0] - window,
+                BatteryLog.timestamp <= parsed[-1][0] + window,
+            ).all()
+        )
 
-            if not existing:
-                log_entry = BatteryLog(
+        def _has_nearby(dt: datetime) -> bool:
+            idx = bisect_left(existing_ts, dt - window)
+            return idx < len(existing_ts) and existing_ts[idx] <= dt + window
+
+        inserted = 0
+        charge_start_level = charge_start_time = charge_peak_level = charge_peak_time = None
+        prev_level = prev_time = None
+
+        def _record_charge():
+            if charge_peak_level is None or charge_peak_level <= charge_start_level + 8:
+                return
+            existing_charge = db.query(ChargeEvent).filter(
+                ChargeEvent.ring_id == ring.id,
+                ChargeEvent.start_time >= charge_start_time - timedelta(hours=1),
+                ChargeEvent.start_time <= charge_start_time + timedelta(hours=1)
+            ).first()
+            if not existing_charge:
+                db.add(ChargeEvent(
+                    ring_id=ring.id,
+                    start_time=charge_start_time,
+                    end_time=charge_peak_time,
+                    start_level=charge_start_level,
+                    end_level=charge_peak_level,
+                    duration_minutes=max(1, int((charge_peak_time - charge_start_time).total_seconds() / 60))
+                ))
+
+        for dt, lvl, item in parsed:
+            status = item.get("battery_status") or "normal"
+            if not _has_nearby(dt):
+                db.add(BatteryLog(
                     ring_id=ring.id,
                     battery_level=lvl,
                     battery_status=status,
                     is_charging=(status in ["charging", "full"]),
-                    firmware_version=fw or ring.firmware_version,
-                    hardware_type=hw or ring.hardware_type,
+                    firmware_version=item.get("firmware_version") or ring.firmware_version,
+                    hardware_type=item.get("hardware_type") or ring.hardware_type,
                     timestamp=dt
-                )
-                db.add(log_entry)
+                ))
                 inserted += 1
 
-            # Detect historical charge event (robust peak tracking)
+            # Detect historical charge events (peak tracking)
             if prev_level is not None:
                 if lvl > prev_level:
                     if charge_start_level is None:
-                        charge_start_level = prev_level
-                        charge_start_time = prev_time
-                        charge_peak_level = lvl
-                        charge_peak_time = dt
-                    else:
-                        if lvl >= charge_peak_level:
-                            charge_peak_level = lvl
-                            charge_peak_time = dt
+                        charge_start_level, charge_start_time = prev_level, prev_time
+                        charge_peak_level, charge_peak_time = lvl, dt
+                    elif lvl >= charge_peak_level:
+                        charge_peak_level, charge_peak_time = lvl, dt
                 elif charge_start_level is not None:
-                    # Battery is flat or dropping.
-                    # If we haven't seen a new peak in over 45 minutes, the charging session is over.
+                    # No new peak for 45 minutes: the charging session is over.
                     if charge_peak_time and (dt - charge_peak_time).total_seconds() > 2700:
-                        if charge_peak_level > charge_start_level + 8:
-                            existing_charge = db.query(ChargeEvent).filter(
-                                ChargeEvent.ring_id == ring.id,
-                                ChargeEvent.start_time >= charge_start_time - timedelta(hours=1),
-                                ChargeEvent.start_time <= charge_start_time + timedelta(hours=1)
-                            ).first()
-                            
-                            if not existing_charge:
-                                event = ChargeEvent(
-                                    ring_id=ring.id,
-                                    start_time=charge_start_time,
-                                    end_time=charge_peak_time,
-                                    start_level=charge_start_level,
-                                    end_level=charge_peak_level,
-                                    duration_minutes=max(1, int((charge_peak_time - charge_start_time).total_seconds() / 60))
-                                )
-                                db.add(event)
-                        
-                        # Reset tracking
-                        charge_start_level = None
-                        charge_start_time = None
-                        charge_peak_level = None
-                        charge_peak_time = None
+                        _record_charge()
+                        charge_start_level = charge_start_time = charge_peak_level = charge_peak_time = None
 
-            prev_level = lvl
-            prev_time = dt
-            
-        # Flush any ongoing charge at the end of the history
-        if charge_start_level is not None and charge_peak_level is not None:
-            if charge_peak_level > charge_start_level + 8:
-                existing_charge = db.query(ChargeEvent).filter(
-                    ChargeEvent.ring_id == ring.id,
-                    ChargeEvent.start_time >= charge_start_time - timedelta(hours=1),
-                    ChargeEvent.start_time <= charge_start_time + timedelta(hours=1)
-                ).first()
-                if not existing_charge:
-                    event = ChargeEvent(
-                        ring_id=ring.id,
-                        start_time=charge_start_time,
-                        end_time=charge_peak_time,
-                        start_level=charge_start_level,
-                        end_level=charge_peak_level,
-                        duration_minutes=max(1, int((charge_peak_time - charge_start_time).total_seconds() / 60))
-                    )
-                    db.add(event)
+            prev_level, prev_time = lvl, dt
 
-        if inserted > 0:
-            db.commit()
-            logger.info(f"Backfilled {inserted} historical battery records for ring '{ring.label}'")
-        
+        if charge_start_level is not None:
+            _record_charge()
+
+        db.commit()
+        if inserted:
+            logger.info(f"Backfilled {inserted} battery records for ring '{ring.label}'")
+
         merge_contiguous_charge_events(ring.id, db)
         return inserted
     except Exception as e:
-        logger.warning(f"Error backfilling history for ring '{ring.label}': {e}")
+        db.rollback()
+        logger.warning(f"Error backfilling history for ring '{ring.label}': {type(e).__name__}: {e}")
         return 0
 
 
+async def sync_ring(ring: RingDevice, db: Session, days_back: Optional[int] = None) -> Optional[int]:
+    """Runs a backfill under the ring's lock. Returns None if a sync is already running."""
+    lock = _sync_locks[ring.id]
+    if lock.locked():
+        return None
+    async with lock:
+        _last_sync_attempt[ring.id] = datetime.utcnow()
+        return await backfill_ring_history(ring, db, days_back=days_back)
+
+
 async def background_battery_poller():
-    """Background task to record battery level periodically for all registered active rings."""
-    poll_interval = int(os.getenv("POLL_INTERVAL_MINUTES", "30")) * 60
+    """Periodically ingests the last 7 days of samples for all active rings."""
+    poll_interval = _poll_interval_minutes() * 60
     while True:
         try:
             db = SessionLocal()
             try:
-                rings = db.query(RingDevice).filter(RingDevice.is_active == True).all()
-                for ring in rings:
+                for ring in db.query(RingDevice).filter(RingDevice.is_active == True).all():
                     try:
-                        # Comprehensive background ingestion of all battery samples and charge events for last 7 days
-                        inserted = await backfill_ring_history(ring, db, days_back=7)
-                        merge_contiguous_charge_events(ring.id, db)
+                        await sync_ring(ring, db, days_back=7)
                     except Exception as ring_err:
                         logger.error(f"Error polling battery for ring '{ring.label}': {ring_err}")
             finally:
                 db.close()
+        except asyncio.CancelledError:
+            raise
         except Exception as e:
-            logger.error(f"Error in multi-ring background battery poller: {e}")
-        
+            logger.error(f"Error in background battery poller: {e}")
         await asyncio.sleep(poll_interval)
 
 
 @app.get("/", response_class=HTMLResponse)
 async def dashboard_view(request: Request):
-    return templates.TemplateResponse(request=request, name="index.html", context={})
+    return templates.TemplateResponse(request=request, name="index.html", context={"app_version": APP_VERSION})
+
+
+@app.get("/healthz", include_in_schema=False)
+async def healthz():
+    """Unauthenticated liveness probe (used by the Docker healthcheck)."""
+    return {"status": "ok"}
 
 
 @app.get("/api/status")
@@ -266,79 +435,74 @@ async def app_status(db: Session = Depends(get_db)):
         "version": APP_VERSION,
         "pat_configured": rings_count > 0,
         "ring_count": rings_count,
-        "poll_interval_minutes": int(os.getenv("POLL_INTERVAL_MINUTES", "30")),
+        "poll_interval_minutes": _poll_interval_minutes(),
         "timestamp": datetime.utcnow().isoformat() + "Z"
     }
 
 
+def _version_tuple(v: str):
+    return tuple(int(x) for x in v.lstrip("vV").split("."))
+
+
 @app.get("/api/version")
 async def check_app_version():
-    """Checks local app version against latest GitHub release tag."""
+    """Checks local app version against the latest GitHub release tag (cached for 6 hours)."""
     now = datetime.utcnow()
     cache_data = _release_cache.get("data")
     cache_ts = _release_cache.get("timestamp")
+    fallback = {"latest_version": APP_VERSION, "release_url": RELEASES_URL}
 
-    # 6-hour in-memory cache for GitHub API requests
-    if not cache_data or not cache_ts or (now - cache_ts).total_seconds() > 21600:
+    if UPDATE_CHECK_ENABLED and (not cache_data or not cache_ts or (now - cache_ts).total_seconds() > 21600):
+        data = fallback
         try:
-            url = "https://api.github.com/repos/cipriani14/oura-ring-battery-health-tracker/releases/latest"
-            import httpx
             async with httpx.AsyncClient() as client:
-                resp = await client.get(url, headers={"User-Agent": "Oura-Battery-Tracker"}, timeout=5.0)
-                if resp.status_code == 200:
-                    data = resp.json()
-                    tag = data.get("tag_name", APP_VERSION)
-                    _release_cache["data"] = {
-                        "latest_version": tag,
-                        "release_url": data.get("html_url", "https://github.com/cipriani14/oura-ring-battery-health-tracker/releases")
-                    }
-                    _release_cache["timestamp"] = now
-                else:
-                    _release_cache["data"] = {
-                        "latest_version": APP_VERSION,
-                        "release_url": "https://github.com/cipriani14/oura-ring-battery-health-tracker/releases"
-                    }
-                    _release_cache["timestamp"] = now
+                resp = await client.get(
+                    f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest",
+                    headers={"User-Agent": "Oura-Battery-Tracker", "Accept": "application/vnd.github+json"},
+                    timeout=5.0,
+                )
+            if resp.status_code == 200:
+                body = resp.json()
+                tag = str(body.get("tag_name") or APP_VERSION)
+                url = str(body.get("html_url") or RELEASES_URL)
+                # Only ever link to this project's GitHub releases page.
+                if not url.startswith(f"https://github.com/{GITHUB_REPO}/"):
+                    url = RELEASES_URL
+                data = {"latest_version": tag[:32], "release_url": url}
         except Exception as e:
             logger.debug(f"GitHub release check skipped: {e}")
-            if not _release_cache.get("data"):
-                _release_cache["data"] = {
-                    "latest_version": APP_VERSION,
-                    "release_url": "https://github.com/cipriani14/oura-ring-battery-health-tracker/releases"
-                }
-                _release_cache["timestamp"] = now
+        _release_cache["data"] = data
+        _release_cache["timestamp"] = now
 
-    rel_info = _release_cache.get("data", {})
+    rel_info = _release_cache.get("data") or fallback
     latest = rel_info.get("latest_version", APP_VERSION)
-    
-    curr_clean = APP_VERSION.lstrip("v")
-    latest_clean = latest.lstrip("v")
-    
-    update_available = False
     try:
-        curr_parts = [int(x) for x in curr_clean.split(".")]
-        latest_parts = [int(x) for x in latest_clean.split(".")]
-        if latest_parts > curr_parts:
-            update_available = True
-    except Exception:
-        if latest != APP_VERSION:
-            update_available = True
+        update_available = _version_tuple(latest) > _version_tuple(APP_VERSION)
+    except ValueError:
+        update_available = False
 
     return {
         "current_version": APP_VERSION,
         "latest_version": latest,
         "update_available": update_available,
-        "release_url": rel_info.get("release_url", "https://github.com/cipriani14/oura-ring-battery-health-tracker/releases")
+        "update_check_enabled": UPDATE_CHECK_ENABLED,
+        "release_url": rel_info.get("release_url", RELEASES_URL)
     }
+
+
+def _latest_log(db: Session, ring_id: int) -> Optional[BatteryLog]:
+    return db.query(BatteryLog).filter(
+        BatteryLog.ring_id == ring_id, BatteryLog.battery_level > 0
+    ).order_by(BatteryLog.timestamp.desc()).first()
 
 
 @app.get("/api/rings")
 async def get_rings(db: Session = Depends(get_db)):
     """Fetch all configured active rings with customization details."""
-    rings = db.query(RingDevice).filter(RingDevice.is_active == True).all()
+    rings = db.query(RingDevice).filter(RingDevice.is_active == True).order_by(RingDevice.id.asc()).all()
     result = []
     for r in rings:
-        latest_log = db.query(BatteryLog).filter(BatteryLog.ring_id == r.id, BatteryLog.battery_level > 0).order_by(BatteryLog.timestamp.desc()).first()
+        latest_log = _latest_log(db, r.id)
         result.append({
             "id": r.id,
             "label": r.label,
@@ -351,66 +515,39 @@ async def get_rings(db: Session = Depends(get_db)):
             "battery_level": latest_log.battery_level if latest_log else None,
             "battery_status": latest_log.battery_status if latest_log else "normal",
             "is_charging": latest_log.is_charging if latest_log else False,
-            "last_synced": (latest_log.timestamp.isoformat() + "Z") if latest_log else None,
-            "created_at": r.created_at.isoformat() + "Z"
+            "last_synced": _iso(latest_log.timestamp) if latest_log else None,
+            "created_at": _iso(r.created_at)
         })
     return {"rings": result}
 
 
 @app.post("/api/rings")
-async def register_ring(payload: Dict[str, Any], db: Session = Depends(get_db)):
+async def register_ring(payload: RingCreate, db: Session = Depends(get_db)):
     """Register a new Oura Ring with custom label, emoji, color tag, and PAT."""
-    label = str(payload.get("label", "")).strip() or "Oura Ring"
-    emoji = str(payload.get("emoji", "💍")).strip() or "💍"
-    color_tag = str(payload.get("color_tag", "teal")).strip() or "teal"
-    token = str(payload.get("pat", "")).strip()
-
-    if not token:
-        raise HTTPException(status_code=400, detail="Personal Access Token cannot be empty.")
-
-    validation = await oura_client.validate_token(token)
+    validation = await oura_client.validate_token(payload.pat)
     if not validation.get("valid"):
         raise HTTPException(status_code=400, detail=validation.get("error", "Invalid Personal Access Token."))
 
-    hw_type = "Oura Ring"
-    fw_ver = "Latest"
-    purchase_date = ""
-    try:
-        live = await oura_client.get_ring_battery(token_override=token)
-        items = live.get("data", [])
-        if items:
-            latest = items[-1] if isinstance(items, list) else items
-            hw_type = latest.get("hardware_type") or "Oura Ring"
-            fw_ver = latest.get("firmware_version") or "Latest"
-            set_up_at = latest.get("set_up_at", "")
-            if set_up_at:
-                try:
-                    dt_setup = datetime.fromisoformat(set_up_at.replace("Z", "+00:00"))
-                    purchase_date = dt_setup.strftime("%Y-%m-%d")
-                except Exception:
-                    pass
-    except Exception as e:
-        logger.warning(f"Could not fetch initial ring battery metadata: {e}")
-
     ring = RingDevice(
-        label=label,
-        emoji=emoji,
-        color_tag=color_tag,
-        purchase_date=purchase_date,
+        label=payload.label,
+        emoji=payload.emoji,
+        color_tag=payload.color_tag,
+        purchase_date="",
         target_days=7.0,
-        pat_token=encrypt_token(token),
-        hardware_type=hw_type,
-        firmware_version=fw_ver,
+        pat_token=encrypt_token(payload.pat),
+        hardware_type="Oura Ring",
+        firmware_version="Latest",
         is_active=True
     )
     db.add(ring)
     db.commit()
     db.refresh(ring)
 
-    inserted_count = await backfill_ring_history(ring, db, days_back=365)
+    # Full history since the ring's setup date; also fills hardware/firmware metadata.
+    inserted_count = await sync_ring(ring, db, days_back=None) or 0
 
     return {
-        "message": f"Ring '{label}' registered successfully with {inserted_count} historical battery logs backfilled.",
+        "message": f"Ring '{ring.label}' registered successfully with {inserted_count} historical battery logs backfilled.",
         "ring": {
             "id": ring.id,
             "label": ring.label,
@@ -429,30 +566,37 @@ async def trigger_backfill(ring_id: int, db: Session = Depends(get_db)):
     if not ring:
         raise HTTPException(status_code=404, detail="Ring profile not found.")
 
-    count = await backfill_ring_history(ring, db, days_back=365)
+    last = _last_sync_attempt.get(ring.id)
+    if last and datetime.utcnow() - last < MANUAL_SYNC_COOLDOWN:
+        raise HTTPException(status_code=429, detail="A sync just ran for this ring. Please wait a minute and try again.")
+
+    count = await sync_ring(ring, db, days_back=None)
+    if count is None:
+        raise HTTPException(status_code=409, detail="A sync is already running for this ring.")
     return {"message": f"Backfilled {count} historical battery logs for '{ring.label}'.", "count": count}
 
 
 @app.put("/api/rings/{ring_id}")
-async def update_ring(ring_id: int, payload: Dict[str, Any], db: Session = Depends(get_db)):
+async def update_ring(ring_id: int, payload: RingUpdate, db: Session = Depends(get_db)):
     """Update settings for an existing ring profile."""
     ring = db.query(RingDevice).filter(RingDevice.id == ring_id, RingDevice.is_active == True).first()
     if not ring:
         raise HTTPException(status_code=404, detail="Ring profile not found.")
 
-    if "label" in payload:
-        ring.label = str(payload["label"]).strip() or ring.label
-    if "emoji" in payload:
-        ring.emoji = str(payload["emoji"]).strip() or ring.emoji
-    if "color_tag" in payload:
-        ring.color_tag = str(payload["color_tag"]).strip() or ring.color_tag
+    if payload.label:
+        ring.label = payload.label
+    if payload.emoji:
+        ring.emoji = payload.emoji
+    if payload.color_tag:
+        ring.color_tag = payload.color_tag
+    if payload.target_days is not None:
+        ring.target_days = round(payload.target_days, 1)
 
-    pat = str(payload.get("pat", "")).strip()
-    if pat:
-        validation = await oura_client.validate_token(pat)
+    if payload.pat:
+        validation = await oura_client.validate_token(payload.pat)
         if not validation.get("valid"):
             raise HTTPException(status_code=400, detail=validation.get("error", "Invalid PAT token."))
-        ring.pat_token = encrypt_token(pat)
+        ring.pat_token = encrypt_token(payload.pat)
 
     db.commit()
     db.refresh(ring)
@@ -472,25 +616,51 @@ async def update_ring(ring_id: int, payload: Dict[str, Any], db: Session = Depen
 
 @app.delete("/api/rings/{ring_id}")
 async def delete_ring(ring_id: int, db: Session = Depends(get_db)):
-    """Deactivate/remove a registered ring profile."""
-    ring = db.query(RingDevice).filter(RingDevice.id == ring_id).first()
+    """Deactivate a ring profile and erase its stored access token."""
+    ring = db.query(RingDevice).filter(RingDevice.id == ring_id, RingDevice.is_active == True).first()
     if not ring:
         raise HTTPException(status_code=404, detail="Ring device not found.")
-    
+
     ring.is_active = False
+    ring.pat_token = ""  # don't keep credentials for removed rings
     db.commit()
     return {"message": f"Ring '{ring.label}' removed."}
+
+
+def _recent_discharge_rate(db: Session, ring_id: int) -> Optional[float]:
+    """Measured drain over the last 72h, falling back to the last 30 days."""
+    now = datetime.utcnow()
+    for hours, min_hours in ((72, 6.0), (24 * 30, 6.0)):
+        logs = db.query(BatteryLog).filter(
+            BatteryLog.ring_id == ring_id,
+            BatteryLog.timestamp >= now - timedelta(hours=hours),
+            BatteryLog.battery_level > 0
+        ).order_by(BatteryLog.timestamp.asc()).all()
+        rate = compute_discharge_rate(logs, min_hours=min_hours)
+        if rate is not None:
+            return rate
+    return None
+
+
+def _charge_interval_stats(events):
+    durations = [ev.duration_minutes for ev in events if ev.duration_minutes and ev.duration_minutes > 0]
+    avg_duration = int(round(sum(durations) / len(durations))) if durations else None
+    avg_interval = None
+    if len(events) >= 2:
+        intervals = [
+            (events[i + 1].start_time - events[i].start_time).total_seconds() / 86400.0
+            for i in range(len(events) - 1)
+        ]
+        valid = [inv for inv in intervals if inv > 0.5]
+        if valid:
+            avg_interval = round(sum(valid) / len(valid), 1)
+    return avg_interval, avg_duration
 
 
 @app.get("/api/battery/metrics")
 async def get_battery_metrics(ring_id: Optional[int] = Query(None), db: Session = Depends(get_db)):
     """Provides status, calculated discharge rate (%/day), remaining runtime, and health index for selected ring."""
-    if ring_id:
-        ring = db.query(RingDevice).filter(RingDevice.id == ring_id, RingDevice.is_active == True).first()
-    else:
-        ring = db.query(RingDevice).filter(RingDevice.is_active == True).first()
-
-    target_baseline_rate = 14.3
+    ring = _get_ring(db, ring_id)
 
     if not ring:
         return {
@@ -501,113 +671,50 @@ async def get_battery_metrics(ring_id: Optional[int] = Query(None), db: Session 
             "battery_level": 78,
             "battery_status": "normal",
             "is_charging": False,
-            "discharge_rate_per_day": 14.3,
+            "discharge_rate_per_day": NOMINAL_DRAIN_RATE,
             "is_calculated": False,
-            "est_hours_remaining": 138,
-            "est_days_remaining": 5.8,
+            "est_hours_remaining": 131,
+            "est_days_remaining": 5.5,
+            "avg_charge_interval_days": 7.0,
+            "avg_charge_duration_minutes": 80,
             "battery_health_rating": "Excellent",
             "firmware_version": "2.1.3",
-            "hardware_type": "Oura Ring 5 (Stealth Black, Size 10)",
+            "hardware_type": "Oura Ring 4 (Demo)",
             "last_synced": datetime.utcnow().isoformat() + "Z",
-            "activation_date": "Jul 21, 2026",
+            "activation_date": "",
+            "purchase_date": "",
+            "target_days": 7.0,
             "is_mock": True
         }
 
+    # Newly added ring with little data: try one sync, but never more than every 10 minutes.
     log_count = db.query(BatteryLog).filter(BatteryLog.ring_id == ring.id).count()
-    if log_count < 5:
-        await backfill_ring_history(ring, db, days_back=365)
+    last = _last_sync_attempt.get(ring.id)
+    if log_count < 5 and (not last or datetime.utcnow() - last > AUTO_SYNC_COOLDOWN):
+        await sync_ring(ring, db, days_back=None)
 
-    latest_db = db.query(BatteryLog).filter(BatteryLog.ring_id == ring.id, BatteryLog.battery_level > 0).order_by(BatteryLog.timestamp.desc()).first()
+    latest_db = _latest_log(db, ring.id)
+    measured = _recent_discharge_rate(db, ring.id) if latest_db else None
+    discharge_rate = measured if measured is not None else NOMINAL_DRAIN_RATE
+    level = latest_db.battery_level if latest_db else None
 
-    if not latest_db:
-        return {
-            "ring_id": ring.id,
-            "label": ring.label,
-            "emoji": ring.emoji or "💍",
-            "color_tag": ring.color_tag or "teal",
-            "battery_level": 100,
-            "battery_status": "normal",
-            "is_charging": False,
-            "discharge_rate_per_day": target_baseline_rate,
-            "is_calculated": False,
-            "est_hours_remaining": 168,
-            "est_days_remaining": 7.0,
-            "battery_health_rating": "Excellent",
-            "firmware_version": ring.firmware_version or "Latest",
-            "hardware_type": ring.hardware_type or "Oura Ring",
-            "last_synced": datetime.utcnow().isoformat() + "Z",
-            "activation_date": "",
-            "is_mock": False
-        }
-
-    cutoff_24h = datetime.utcnow() - timedelta(hours=24)
-    logs_24h = db.query(BatteryLog).filter(BatteryLog.ring_id == ring.id, BatteryLog.timestamp >= cutoff_24h, BatteryLog.battery_level > 0).order_by(BatteryLog.timestamp.asc()).all()
-    
-    discharge_rate = target_baseline_rate
-    is_calculated = False
-    if len(logs_24h) >= 2:
-        first = logs_24h[0]
-        last = logs_24h[-1]
-        time_diff_hours = (last.timestamp - first.timestamp).total_seconds() / 3600.0
-        level_diff = first.battery_level - last.battery_level
-        if time_diff_hours > 1 and level_diff > 0:
-            discharge_rate = round((level_diff / time_diff_hours) * 24.0, 1)
-            is_calculated = True
-    else:
-        all_logs = db.query(BatteryLog).filter(BatteryLog.ring_id == ring.id, BatteryLog.battery_level > 0).order_by(BatteryLog.timestamp.asc()).all()
-        if len(all_logs) >= 2:
-            first = all_logs[0]
-            last = all_logs[-1]
-            time_diff_hours = (last.timestamp - first.timestamp).total_seconds() / 3600.0
-            level_diff = first.battery_level - last.battery_level
-            if time_diff_hours > 6 and level_diff > 0:
-                discharge_rate = round((level_diff / time_diff_hours) * 24.0, 1)
-                is_calculated = True
-
-    est_days = round(latest_db.battery_level / (discharge_rate if discharge_rate > 0 else target_baseline_rate), 1)
-    
-    if discharge_rate <= 15.0:
-        health_rating = "Excellent"
-    elif discharge_rate <= 22.0:
-        health_rating = "Good"
-    elif discharge_rate <= 30.0:
-        health_rating = "Fair"
-    else:
-        health_rating = "Degraded"
+    est_days = round(level / discharge_rate, 1) if level is not None else None
 
     activation_date = ""
     if ring.purchase_date:
-        try:
-            if "-" in ring.purchase_date and len(ring.purchase_date) == 10:
-                p_date = datetime.strptime(ring.purchase_date, "%Y-%m-%d")
-                activation_date = p_date.strftime("%b %d, %Y")
-            elif "-" in ring.purchase_date:
-                p_date = datetime.strptime(ring.purchase_date, "%Y-%m")
-                activation_date = p_date.strftime("%b %Y")
-            else:
-                activation_date = ring.purchase_date
-        except Exception:
+        for fmt, out in (("%Y-%m-%d", "%b %d, %Y"), ("%Y-%m", "%b %Y")):
+            try:
+                activation_date = datetime.strptime(ring.purchase_date, fmt).strftime(out)
+                break
+            except ValueError:
+                continue
+        else:
             activation_date = ring.purchase_date
 
     events = db.query(ChargeEvent).filter(ChargeEvent.ring_id == ring.id).order_by(ChargeEvent.start_time.asc()).all()
-    
-    # Calculate real historical duration average
-    durations = [ev.duration_minutes for ev in events if ev.duration_minutes and ev.duration_minutes > 0]
-    avg_duration = int(round(sum(durations) / len(durations))) if durations else 75
-
-    # Calculate real historical interval average between consecutive charges
-    avg_interval = None
-    if len(events) >= 2:
-        intervals = [
-            (events[i+1].start_time - events[i].start_time).total_seconds() / 86400.0
-            for i in range(len(events) - 1)
-        ]
-        valid_intervals = [inv for inv in intervals if inv > 0.5]
-        if valid_intervals:
-            avg_interval = round(sum(valid_intervals) / len(valid_intervals), 1)
-
-    if avg_interval is None:
-        avg_interval = round(100.0 / (discharge_rate if discharge_rate > 0 else 14.3), 1)
+    avg_interval, avg_duration = _charge_interval_stats(events)
+    if avg_interval is None and measured is not None:
+        avg_interval = round(100.0 / discharge_rate, 1)
 
     return {
         "ring_id": ring.id,
@@ -615,98 +722,85 @@ async def get_battery_metrics(ring_id: Optional[int] = Query(None), db: Session 
         "emoji": ring.emoji or "💍",
         "color_tag": ring.color_tag or "teal",
         "purchase_date": ring.purchase_date or "",
-        "target_days": 7.0,
-        "battery_level": latest_db.battery_level,
-        "battery_status": latest_db.battery_status,
-        "is_charging": latest_db.is_charging,
+        "target_days": ring.target_days or 7.0,
+        "battery_level": level,
+        "battery_status": latest_db.battery_status if latest_db else None,
+        "is_charging": latest_db.is_charging if latest_db else False,
         "discharge_rate_per_day": discharge_rate,
-        "is_calculated": is_calculated,
-        "est_hours_remaining": int(est_days * 24),
+        "is_calculated": measured is not None,
+        "est_hours_remaining": int(est_days * 24) if est_days is not None else None,
         "est_days_remaining": est_days,
         "avg_charge_interval_days": avg_interval,
         "avg_charge_duration_minutes": avg_duration,
-        "battery_health_rating": health_rating,
-        "firmware_version": latest_db.firmware_version or ring.firmware_version or "Latest",
-        "hardware_type": latest_db.hardware_type or ring.hardware_type or "Oura Ring",
-        "last_synced": latest_db.timestamp.isoformat() + "Z",
+        "battery_health_rating": health_rating(discharge_rate) if measured is not None else "Measuring…",
+        "firmware_version": (latest_db.firmware_version if latest_db else None) or ring.firmware_version or "Latest",
+        "hardware_type": (latest_db.hardware_type if latest_db else None) or ring.hardware_type or "Oura Ring",
+        "last_synced": _iso(latest_db.timestamp) if latest_db else None,
         "activation_date": activation_date,
         "is_mock": False
     }
 
 
 @app.get("/api/battery/history")
-async def get_battery_history(ring_id: Optional[int] = Query(None), days: int = Query(14, ge=1, le=365), db: Session = Depends(get_db)):
-    if ring_id:
-        ring = db.query(RingDevice).filter(RingDevice.id == ring_id, RingDevice.is_active == True).first()
-    else:
-        ring = db.query(RingDevice).filter(RingDevice.id == ring_id if ring_id else RingDevice.is_active == True).first()
+async def get_battery_history(
+    ring_id: Optional[int] = Query(None),
+    days: int = Query(14, ge=1, le=3650),
+    start_date: Optional[str] = Query(None, max_length=10),
+    end_date: Optional[str] = Query(None, max_length=10),
+    db: Session = Depends(get_db),
+):
+    ring = _get_ring(db, ring_id)
+    start, end = _resolve_range(days, start_date, end_date)
+    span_days = max(1, (end - start).days)
 
     if not ring:
         now = datetime.utcnow()
         series = []
-        steps = days * 2
-        for i in range(steps, -1, -1):
+        for i in range(span_days * 2, -1, -1):
             ts = now - timedelta(hours=i * 12)
-            hours_offset = i * 12
-            cycle_phase = (hours_offset * 0.6) % 85
-            lvl = 88 + cycle_phase
+            lvl = 88 + (i * 12 * 0.6) % 85
             if lvl > 100:
                 lvl = 15 + (lvl % 85)
-            
             series.append({
                 "timestamp": ts.isoformat() + "Z",
                 "battery_level": min(100, max(12, int(lvl))),
-                "battery_status": "charging" if lvl > 90 and i % 12 == 0 else "normal"
+                "battery_status": "normal"
             })
         return {"history": series, "is_mock": True}
 
-    cutoff = datetime.utcnow() - timedelta(days=days)
-    logs = db.query(BatteryLog).filter(BatteryLog.ring_id == ring.id, BatteryLog.timestamp >= cutoff, BatteryLog.battery_level > 0).order_by(BatteryLog.timestamp.asc()).all()
+    logs = db.query(BatteryLog).filter(
+        BatteryLog.ring_id == ring.id,
+        BatteryLog.timestamp >= start,
+        BatteryLog.timestamp < end,
+        BatteryLog.battery_level > 0
+    ).order_by(BatteryLog.timestamp.asc()).all()
 
-    # Downsample logs to prevent Chart.js from freezing and to keep long-term charts clean
-    if days > 7 and len(logs) > 100:
-        # Min/Max Daily Downsampling for long time horizons
-        from collections import defaultdict
+    # Downsample so Chart.js stays responsive on long ranges.
+    if span_days > 7 and len(logs) > 100:
+        # Keep each day's min and max (in chronological order) to preserve the sawtooth shape.
         daily_logs = defaultdict(list)
         for log in logs:
-            day_str = log.timestamp.strftime("%Y-%m-%d")
-            daily_logs[day_str].append(log)
-        
+            daily_logs[log.timestamp.date()].append(log)
         downsampled = []
-        for day_str, day_logs in daily_logs.items():
-            if not day_logs:
-                continue
+        for _day, day_logs in sorted(daily_logs.items()):
             min_log = min(day_logs, key=lambda x: x.battery_level)
             max_log = max(day_logs, key=lambda x: x.battery_level)
-            
-            if min_log.timestamp < max_log.timestamp:
-                downsampled.append(min_log)
-                if min_log != max_log:
-                    downsampled.append(max_log)
-            else:
-                downsampled.append(max_log)
-                if min_log != max_log:
-                    downsampled.append(min_log)
-                    
-        if downsampled and logs[-1] not in downsampled:
+            pair = sorted({min_log.id: min_log, max_log.id: max_log}.values(), key=lambda x: x.timestamp)
+            downsampled.extend(pair)
+        if downsampled and logs[-1] is not downsampled[-1]:
             downsampled.append(logs[-1])
         logs = downsampled
-    else:
-        # Standard decimation for <= 7 days
-        max_points = 500
-        if len(logs) > max_points:
-            step = max(1, len(logs) // max_points)
-            downsampled = []
-            for i in range(0, len(logs), step):
-                downsampled.append(logs[i])
-            if logs[-1] not in downsampled:
-                downsampled.append(logs[-1])
-            logs = downsampled
+    elif len(logs) > 500:
+        step = max(1, len(logs) // 500)
+        downsampled = logs[::step]
+        if downsampled[-1] is not logs[-1]:
+            downsampled.append(logs[-1])
+        logs = downsampled
 
     return {
         "history": [
             {
-                "timestamp": log.timestamp.isoformat() + "Z",
+                "timestamp": _iso(log.timestamp),
                 "battery_level": log.battery_level,
                 "battery_status": log.battery_status
             }
@@ -719,128 +813,67 @@ async def get_battery_history(ring_id: Optional[int] = Query(None), days: int = 
 @app.get("/api/battery/drain_rate_history")
 async def get_drain_rate_history(
     ring_id: Optional[int] = Query(None),
-    days: int = Query(14, ge=1, le=365),
+    days: int = Query(14, ge=1, le=3650),
+    start_date: Optional[str] = Query(None, max_length=10),
+    end_date: Optional[str] = Query(None, max_length=10),
     db: Session = Depends(get_db)
 ):
-    """Provides daily calculated battery drain rate (%/day) time series over N days."""
-    if ring_id:
-        ring = db.query(RingDevice).filter(RingDevice.id == ring_id, RingDevice.is_active == True).first()
-    else:
-        ring = db.query(RingDevice).filter(RingDevice.is_active == True).first()
-
-    now = datetime.utcnow()
+    """Daily measured battery drain rate (%/day). Days without enough discharge data are null."""
+    ring = _get_ring(db, ring_id)
+    start, end = _resolve_range(days, start_date, end_date)
+    start_day = start.date()
+    end_day = (end - timedelta(microseconds=1)).date()
 
     if not ring:
-        # Generate clean synthetic daily drain rate series for mock view
         daily_series = []
-        base_rate = 14.0
-        for i in range(days - 1, -1, -1):
-            dt = now - timedelta(days=i)
-            day_str = dt.strftime("%Y-%m-%d")
-            noise = round(((days - i) * 0.35) % 3.2 - 1.2, 1)
-            rate = round(max(9.0, min(32.0, base_rate + noise)), 1)
-            
-            if rate <= 16.0:
-                status = "Healthy"
-            elif rate <= 25.0:
-                status = "Moderate Wear"
-            else:
-                status = "Degraded"
-
+        total = (end_day - start_day).days + 1
+        for i in range(total):
+            day = start_day + timedelta(days=i)
+            rate = round(max(9.0, min(32.0, 14.0 + ((i + 1) * 0.35) % 3.2 - 1.2)), 1)
             daily_series.append({
-                "date": day_str,
-                "display_date": dt.strftime("%b %d"),
+                "date": day.isoformat(),
+                "display_date": day.strftime("%b %d"),
                 "drain_rate_per_day": rate,
                 "est_days_runtime": round(100.0 / rate, 1),
-                "status": status
+                "status": drain_status(rate)
             })
         return {"daily_drain": daily_series, "is_mock": True}
 
-    cutoff = now - timedelta(days=days)
     logs = db.query(BatteryLog).filter(
         BatteryLog.ring_id == ring.id,
-        BatteryLog.timestamp >= cutoff,
+        BatteryLog.timestamp >= datetime.combine(start_day, datetime.min.time()),
+        BatteryLog.timestamp < end,
         BatteryLog.battery_level > 0
     ).order_by(BatteryLog.timestamp.asc()).all()
 
     if not logs:
-        daily_series = []
-        for i in range(days - 1, -1, -1):
-            dt = now - timedelta(days=i)
-            daily_series.append({
-                "date": dt.strftime("%Y-%m-%d"),
-                "display_date": dt.strftime("%b %d"),
-                "drain_rate_per_day": 14.3,
-                "est_days_runtime": 7.0,
-                "status": "Healthy"
-            })
-        return {"daily_drain": daily_series, "is_mock": True}
+        return {"daily_drain": [], "is_mock": False}
 
-    from collections import defaultdict
     logs_by_date = defaultdict(list)
     for log in logs:
-        logs_by_date[log.timestamp.strftime("%Y-%m-%d")].append(log)
+        logs_by_date[log.timestamp.date()].append(log)
 
-    first_log = logs[0] if logs else None
-    if first_log:
-        first_date = first_log.timestamp.date()
-        today_date = now.date()
-        actual_days = (today_date - first_date).days + 1
-        days_to_generate = min(days, max(1, actual_days))
-    else:
-        days_to_generate = days
-
+    # Don't pad the chart with empty days before the ring's first sample.
+    first_day = max(start_day, logs[0].timestamp.date())
     daily_series = []
-    baseline_fallback = 14.3
-
-    for i in range(days_to_generate - 1, -1, -1):
-        target_dt = now - timedelta(days=i)
-        target_date = target_dt.strftime("%Y-%m-%d")
-        display_date = target_dt.strftime("%b %d")
-        
-        day_logs = logs_by_date.get(target_date, [])
-        calculated_rate = None
-
-        if len(day_logs) >= 2:
-            non_charge_logs = [l for l in day_logs if not l.is_charging and l.battery_status != "charging"]
-            if len(non_charge_logs) >= 2:
-                first_log = non_charge_logs[0]
-                last_log = non_charge_logs[-1]
-                hours_diff = (last_log.timestamp - first_log.timestamp).total_seconds() / 3600.0
-                level_diff = first_log.battery_level - last_log.battery_level
-                
-                if hours_diff >= 1.0 and level_diff > 0:
-                    calculated_rate = round((level_diff / hours_diff) * 24.0, 1)
-
-        if calculated_rate is None:
-            calculated_rate = baseline_fallback
-
-        baseline_fallback = calculated_rate
-
-        if calculated_rate <= 16.0:
-            status = "Healthy"
-        elif calculated_rate <= 25.0:
-            status = "Moderate Wear"
-        else:
-            status = "Degraded"
-
+    day = first_day
+    while day <= end_day:
+        rate = compute_discharge_rate(logs_by_date.get(day, []), min_hours=1.0)
         daily_series.append({
-            "date": target_date,
-            "display_date": display_date,
-            "drain_rate_per_day": calculated_rate,
-            "est_days_runtime": round(100.0 / calculated_rate, 1) if calculated_rate > 0 else 7.0,
-            "status": status
+            "date": day.isoformat(),
+            "display_date": day.strftime("%b %d"),
+            "drain_rate_per_day": rate,
+            "est_days_runtime": round(100.0 / rate, 1) if rate else None,
+            "status": drain_status(rate) if rate is not None else "No data"
         })
+        day += timedelta(days=1)
 
     return {"daily_drain": daily_series, "is_mock": False}
 
 
 @app.get("/api/battery/charges")
 async def get_charge_events(ring_id: Optional[int] = Query(None), db: Session = Depends(get_db)):
-    if ring_id:
-        ring = db.query(RingDevice).filter(RingDevice.id == ring_id, RingDevice.is_active == True).first()
-    else:
-        ring = db.query(RingDevice).filter(RingDevice.id == ring_id if ring_id else RingDevice.is_active == True).first()
+    ring = _get_ring(db, ring_id)
 
     if not ring:
         now = datetime.utcnow()
@@ -848,8 +881,8 @@ async def get_charge_events(ring_id: Optional[int] = Query(None), db: Session = 
             "charges": [
                 {
                     "id": 1,
-                    "start_time": (now - timedelta(days=2)).isoformat() + "Z",
-                    "end_time": (now - timedelta(days=2, hours=-1.2)).isoformat() + "Z",
+                    "start_time": _iso(now - timedelta(days=2)),
+                    "end_time": _iso(now - timedelta(days=2) + timedelta(minutes=72)),
                     "start_level": 15,
                     "end_level": 98,
                     "duration_minutes": 72,
@@ -857,59 +890,37 @@ async def get_charge_events(ring_id: Optional[int] = Query(None), db: Session = 
                 },
                 {
                     "id": 2,
-                    "start_time": (now - timedelta(days=9)).isoformat() + "Z",
-                    "end_time": (now - timedelta(days=9, hours=-1.5)).isoformat() + "Z",
+                    "start_time": _iso(now - timedelta(days=9)),
+                    "end_time": _iso(now - timedelta(days=9) + timedelta(minutes=90)),
                     "start_level": 12,
                     "end_level": 100,
                     "duration_minutes": 90,
                     "charge_speed_pct_per_hr": 58.7
                 }
             ],
-            "avg_charge_interval_days": 7.9,
-            "avg_charge_duration_minutes": 107,
+            "avg_charge_interval_days": 7.0,
+            "avg_charge_duration_minutes": 81,
             "is_mock": True
         }
 
     events = db.query(ChargeEvent).filter(ChargeEvent.ring_id == ring.id).order_by(ChargeEvent.start_time.asc()).all()
     formatted = []
-    durations = []
-    
     for ev in events:
         speed = 0.0
-        if ev.duration_minutes and ev.duration_minutes > 0 and ev.end_level and ev.start_level:
-            gained = ev.end_level - ev.start_level
-            speed = round((gained / ev.duration_minutes) * 60.0, 1)
-        if ev.duration_minutes and ev.duration_minutes > 0:
-            durations.append(ev.duration_minutes)
-
+        if ev.duration_minutes and ev.duration_minutes > 0 and ev.end_level is not None and ev.start_level is not None:
+            speed = round(((ev.end_level - ev.start_level) / ev.duration_minutes) * 60.0, 1)
         formatted.append({
             "id": ev.id,
-            "start_time": ev.start_time.isoformat() + "Z",
-            "end_time": ev.end_time.isoformat() + "Z" if ev.end_time else None,
+            "start_time": _iso(ev.start_time),
+            "end_time": _iso(ev.end_time),
             "start_level": ev.start_level,
             "end_level": ev.end_level,
             "duration_minutes": ev.duration_minutes,
             "charge_speed_pct_per_hr": speed
         })
+    formatted.reverse()  # newest first
 
-    # Reverse formatted so table displays newest sessions first
-    formatted.reverse()
-
-    avg_duration_mins = int(round(sum(durations) / len(durations))) if durations else 75
-    avg_interval_days = None
-
-    if len(events) >= 2:
-        intervals = [
-            (events[i+1].start_time - events[i].start_time).total_seconds() / 86400.0
-            for i in range(len(events) - 1)
-        ]
-        valid_intervals = [inv for inv in intervals if inv > 0.5]
-        if valid_intervals:
-            avg_interval_days = round(sum(valid_intervals) / len(valid_intervals), 1)
-
-    if avg_interval_days is None:
-        avg_interval_days = 7.0
-
+    avg_interval_days, avg_duration_mins = _charge_interval_stats(events)
     return {
         "charges": formatted,
         "avg_charge_interval_days": avg_interval_days,
@@ -920,26 +931,14 @@ async def get_charge_events(ring_id: Optional[int] = Query(None), db: Session = 
 
 @app.get("/api/rings/comparison")
 async def get_multi_ring_comparison(db: Session = Depends(get_db)):
-    """Provides side-by-side battery health comparison for all registered active rings."""
-    rings = db.query(RingDevice).filter(RingDevice.is_active == True).all()
+    """Side-by-side battery health comparison for all registered active rings."""
+    rings = db.query(RingDevice).filter(RingDevice.is_active == True).order_by(RingDevice.id.asc()).all()
     comparison = []
-    cutoff_24h = datetime.utcnow() - timedelta(hours=24)
-
     for r in rings:
-        latest = db.query(BatteryLog).filter(BatteryLog.ring_id == r.id, BatteryLog.battery_level > 0).order_by(BatteryLog.timestamp.desc()).first()
-        logs_24h = db.query(BatteryLog).filter(BatteryLog.ring_id == r.id, BatteryLog.timestamp >= cutoff_24h, BatteryLog.battery_level > 0).order_by(BatteryLog.timestamp.asc()).all()
-
-        rate = 14.3
-        if len(logs_24h) >= 2:
-            f, l = logs_24h[0], logs_24h[-1]
-            diff_h = (l.timestamp - f.timestamp).total_seconds() / 3600.0
-            diff_lvl = f.battery_level - l.battery_level
-            if diff_h > 1 and diff_lvl > 0:
-                rate = round((diff_lvl / diff_h) * 24.0, 1)
-
-        level = latest.battery_level if latest else 100
-        est_days = round(level / rate, 1)
-
+        latest = _latest_log(db, r.id)
+        measured = _recent_discharge_rate(db, r.id) if latest else None
+        rate = measured if measured is not None else NOMINAL_DRAIN_RATE
+        level = latest.battery_level if latest else None
         comparison.append({
             "ring_id": r.id,
             "label": r.label,
@@ -947,13 +946,14 @@ async def get_multi_ring_comparison(db: Session = Depends(get_db)):
             "color_tag": r.color_tag or "teal",
             "hardware_type": r.hardware_type or "Oura Ring",
             "battery_level": level,
-            "battery_status": latest.battery_status if latest else "normal",
+            "battery_status": latest.battery_status if latest else None,
             "is_charging": latest.is_charging if latest else False,
             "discharge_rate_per_day": rate,
-            "est_days_remaining": est_days,
-            "last_synced": (latest.timestamp.isoformat() + "Z") if latest else None
+            "is_calculated": measured is not None,
+            "battery_health_rating": health_rating(rate) if measured is not None else "Measuring…",
+            "est_days_remaining": round(level / rate, 1) if level is not None else None,
+            "last_synced": _iso(latest.timestamp) if latest else None
         })
-
     return {"comparison": comparison}
 
 
@@ -963,30 +963,27 @@ async def export_battery_logs_csv(ring_id: Optional[int] = Query(None), db: Sess
     query = db.query(BatteryLog, RingDevice).join(RingDevice, BatteryLog.ring_id == RingDevice.id)
     if ring_id:
         query = query.filter(BatteryLog.ring_id == ring_id)
-    
     logs = query.order_by(BatteryLog.timestamp.desc()).all()
 
-    output = io.StringIO()
-    writer = csv.writer(output)
-    writer.writerow(["Log ID", "Ring Label", "Timestamp (UTC)", "Battery Level (%)", "Battery Status", "Is Charging", "Hardware Type", "Firmware Version"])
-
-    for log, ring in logs:
-        writer.writerow([
-            log.id,
-            ring.label,
-            log.timestamp.isoformat() + "Z",
-            log.battery_level,
-            log.battery_status,
-            log.is_charging,
-            log.hardware_type or ring.hardware_type,
-            log.firmware_version or ring.firmware_version
-        ])
-
-    csv_data = output.getvalue()
+    csv_data = build_csv(
+        ["Log ID", "Ring Label", "Timestamp (UTC)", "Battery Level (%)", "Battery Status", "Is Charging", "Hardware Type", "Firmware Version"],
+        (
+            [
+                log.id,
+                ring.label,
+                _iso(log.timestamp),
+                log.battery_level,
+                log.battery_status,
+                log.is_charging,
+                log.hardware_type or ring.hardware_type,
+                log.firmware_version or ring.firmware_version,
+            ]
+            for log, ring in logs
+        ),
+    )
     filename = f"oura_battery_logs_{datetime.utcnow().strftime('%Y%m%d')}.csv"
-    
     return Response(
         content=csv_data,
         media_type="text/csv",
-        headers={"Content-Disposition": f"attachment; filename={filename}"}
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'}
     )

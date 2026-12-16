@@ -1,45 +1,58 @@
-import asyncio
-import httpx
-from datetime import datetime, timedelta
-from app.database import SessionLocal, RingDevice
+"""Diagnostic script: prints what the Oura API returns for the first active ring.
 
-async def test_api():
+Usage: python -m app.check_oura_api [--days N]
+"""
+import argparse
+import asyncio
+from datetime import datetime, timedelta
+
+import httpx
+
+from app.database import SessionLocal, RingDevice
+from app.security import decrypt_token, mask_token
+
+
+async def test_api(days: int) -> None:
     db = SessionLocal()
-    ring = db.query(RingDevice).filter(RingDevice.is_active == True).first()
-    if not ring or not ring.pat_token:
-        print("No active ring found.")
+    try:
+        ring = db.query(RingDevice).filter(RingDevice.is_active == True).first()
+        token = decrypt_token(ring.pat_token) if ring else ""
+    finally:
+        db.close()
+    if not token:
+        print("No active ring with a usable token found.")
         return
 
-    headers = {
-        "Authorization": f"Bearer {ring.pat_token}",
-        "Content-Type": "application/json"
-    }
-
+    print(f"Using token {mask_token(token)} for ring '{ring.label}'")
+    headers = {"Authorization": f"Bearer {token}"}
     now = datetime.utcnow()
-    start_str = "2026-07-15"
-    end_str = now.strftime("%Y-%m-%d")
-
+    params = {
+        "start_date": (now - timedelta(days=days)).strftime("%Y-%m-%d"),
+        "end_date": now.strftime("%Y-%m-%d"),
+    }
     endpoints = [
         "https://api.ouraring.com/v2/usercollection/ring_battery_level",
         "https://api.ouraring.com/v2/usercollection/ring_configuration",
-        "https://api.ouraring.com/v2/usercollection/daily_activity"
     ]
 
-    async with httpx.AsyncClient() as client:
+    async with httpx.AsyncClient(timeout=15.0) as client:
         for url in endpoints:
-            print(f"\n--- Fetching {url} ({start_str} to {end_str}) ---")
+            print(f"\n--- {url} ({params['start_date']} to {params['end_date']}) ---")
             try:
-                resp = await client.get(url, headers=headers, params={"start_date": start_str, "end_date": end_str})
+                resp = await client.get(url, headers=headers, params=params)
                 print(f"Status: {resp.status_code}")
                 if resp.status_code == 200:
-                    data = resp.json()
-                    print(f"Items count: {len(data.get('data', []))}")
-                    for item in data.get('data', [])[:15]:
+                    items = resp.json().get("data", [])
+                    print(f"Items count: {len(items)}")
+                    for item in items[:15]:
                         print("  Item:", item)
                 else:
-                    print("Response:", resp.text)
-            except Exception as e:
-                print("Error:", e)
+                    print("Response:", resp.text[:500])
+            except httpx.HTTPError as e:
+                print("Error:", type(e).__name__)
+
 
 if __name__ == "__main__":
-    asyncio.run(test_api())
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--days", type=int, default=7)
+    asyncio.run(test_api(parser.parse_args().days))

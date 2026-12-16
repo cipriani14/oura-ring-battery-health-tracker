@@ -110,7 +110,7 @@
         .data-table th { background: #090d16; color: var(--text-muted); font-size: 0.65rem; text-transform: uppercase; letter-spacing: 0.05em; padding: 0.75rem 1rem; border-bottom: 1px solid var(--border-color); }
         .data-table td { padding: 0.75rem 1rem; border-bottom: 1px solid var(--border-color); color: var(--text-primary); }
 
-        .badge-tag { padding: 0.15rem 0.5rem; border-radius: 0.375rem; font-weight: 600; font-size: 0.7rem; display: inline-flex; align-items: center; gap: 0.35rem; }
+        .badge-tag { white-space: nowrap; padding: 0.15rem 0.5rem; border-radius: 0.375rem; font-weight: 600; font-size: 0.7rem; display: inline-flex; align-items: center; gap: 0.35rem; }
         .tag-rose { background: rgba(248, 113, 113, 0.15); color: var(--rose-400); border: 1px solid rgba(248, 113, 113, 0.25); }
         .tag-emerald { background: rgba(52, 211, 153, 0.15); color: var(--emerald-400); border: 1px solid rgba(52, 211, 153, 0.25); }
         .tag-amber { background: rgba(251, 191, 36, 0.15); color: var(--amber-400); border: 1px solid rgba(251, 191, 36, 0.25); }
@@ -136,6 +136,18 @@
         .settings-tab-btn.active { color: var(--teal-400); border-bottom-color: var(--teal-400); }
 
         .toast { position: fixed; top: 5rem; right: 1.5rem; z-index: 50; background: rgba(16, 185, 129, 0.2); border: 1px solid rgba(16, 185, 129, 0.4); color: var(--emerald-400); padding: 0.75rem 1.25rem; border-radius: 0.75rem; font-size: 0.75rem; font-weight: 600; box-shadow: 0 10px 25px rgba(0, 0, 0, 0.5); display: flex; align-items: center; gap: 0.5rem; }
+
+        .toast.toast-error { background: rgba(248, 113, 113, 0.18); border-color: rgba(248, 113, 113, 0.4); color: var(--rose-400); }
+        .comparison-row { cursor: pointer; }
+        .comparison-row:hover td { background: rgba(255, 255, 255, 0.03); }
+        .icon-amber { background: rgba(251, 191, 36, 0.12); color: var(--amber-400); }
+        button:disabled { opacity: 0.5; cursor: not-allowed; }
+        :focus-visible { outline: 2px solid var(--teal-400); outline-offset: 2px; }
+        @media (max-width: 860px) {
+            .header-container { height: auto; padding: 0.75rem 1rem; flex-wrap: wrap; gap: 0.75rem; }
+            .header-controls { flex-wrap: wrap; }
+            .chart-header-row { flex-direction: column; align-items: flex-start; gap: 0.75rem; }
+        }
 
         /* Interactive Info Tooltip */
         .info-btn { background: transparent; border: none; color: var(--text-muted); cursor: pointer; display: inline-flex; align-items: center; padding: 0.1rem; border-radius: 50%; transition: color 0.2s ease; }
@@ -163,8 +175,8 @@
         svg.icon-inline { width: 1.25rem; height: 1.25rem; stroke-width: 2; stroke: currentColor; fill: none; stroke-linecap: round; stroke-linejoin: round; }
     </style>
 
-    <!-- Chart.js for smooth curve rendering -->
-    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <!-- Chart.js v4.4.7 (MIT), vendored locally: no third-party requests -->
+    <script src="/static/vendor/chart.umd.min.js" defer></script>
 </head>
 <body>
 
@@ -178,34 +190,34 @@
                 <div>
                     <h1 class="brand-title" style="display: flex; align-items: center; gap: 0.5rem;">
                         Oura Battery Diagnostics
-                        <span id="app-version-badge" class="badge-tag tag-blue" style="font-size: 0.65rem; padding: 0.15rem 0.4rem; border-radius: 0.35rem; text-transform: uppercase;">v1.0.1</span>
+                        <span id="app-version-badge" class="badge-tag tag-blue" style="font-size: 0.65rem; padding: 0.15rem 0.4rem; border-radius: 0.35rem; text-transform: uppercase;">{{ app_version }}</span>
                     </h1>
                     <p class="brand-subtitle">Battery Life, Health Index & Discharge Rate Analytics</p>
                 </div>
             </div>
 
             <div class="header-controls">
-                <a id="update-nav-badge" href="https://github.com/cipriani14/oura-ring-battery-health-tracker/releases" target="_blank" class="hidden badge-tag tag-amber" style="text-decoration: none; display: inline-flex; align-items: center; gap: 0.35rem; font-size: 0.75rem; padding: 0.35rem 0.65rem; border-radius: 0.5rem;">
+                <a id="update-nav-badge" href="https://github.com/cipriani14/oura-ring-battery-health-tracker/releases" target="_blank" rel="noopener noreferrer" class="hidden badge-tag tag-amber" style="text-decoration: none; display: inline-flex; align-items: center; gap: 0.35rem; font-size: 0.75rem; padding: 0.35rem 0.65rem; border-radius: 0.5rem;">
                     🚀 Update Available: <span id="latest-ver-text">v1.0.2</span>
                 </a>
                 <!-- Ring Selector Dropdown -->
-                <select id="active-ring-select" onchange="onRingSelectionChange()" class="ring-select">
+                <select id="active-ring-select" data-change="onRingSelectionChange" class="ring-select">
                     <option value="">Loading rings...</option>
                 </select>
 
-                <button onclick="triggerBackfill()" class="btn btn-secondary" title="Sync & Backfill Full History">
+                <button data-action="triggerBackfill" class="btn btn-secondary" title="Sync & Backfill Full History">
                     🔄 Sync History
                 </button>
 
-                <button onclick="openAddRingModal()" class="btn btn-primary">
+                <button data-action="openAddRingModal" class="btn btn-primary">
                     + Add Ring
                 </button>
 
-                <button onclick="openSettingsModal()" class="btn btn-secondary">
+                <button data-action="openSettingsModal" class="btn btn-secondary">
                     ⚙️ Settings
                 </button>
 
-                <button onclick="refreshBatteryData()" class="btn-icon" title="Refresh Data">
+                <button data-action="refreshBatteryData" class="btn-icon" title="Refresh Data">
                     <svg class="icon-inline" style="width: 1.1rem; height: 1.1rem;" viewBox="0 0 24 24"><path d="M3 12a9 9 0 0 1 15-6.7L21 8"></path><path d="M21 3v5h-5"></path><path d="M21 12a9 9 0 0 1-15 6.7L3 16"></path><path d="M3 21v-5h5"></path></svg>
                 </button>
             </div>
@@ -224,9 +236,9 @@
         <div id="mock-banner" class="alert-banner hidden">
             <div style="display: flex; align-items: center; gap: 0.75rem;">
                 <svg class="icon-inline" style="color: var(--amber-400);" viewBox="0 0 24 24"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>
-                <span>No live Oura Ring registered. Add your <strong>Personal Access Token</strong> to track your ring or your wife's ring.</span>
+                <span>No live Oura Ring registered. Add your <strong>Personal Access Token</strong> to start tracking. The numbers below are demo data.</span>
             </div>
-            <button onclick="openAddRingModal()" class="btn btn-primary" style="padding: 0.35rem 0.75rem; font-size: 0.75rem;">+ Add Ring</button>
+            <button data-action="openAddRingModal" class="btn btn-primary" style="padding: 0.35rem 0.75rem; font-size: 0.75rem;">+ Add Ring</button>
         </div>
 
         <!-- Metric Cards -->
@@ -275,7 +287,7 @@
                 <div class="card-header">
                     <div style="display: flex; align-items: center; gap: 0.35rem;">
                         <span class="card-title-sm">Daily Drain Rate</span>
-                        <button class="info-btn" onclick="toggleDrainTooltip(event)" title="How is this calculated?">
+                        <button class="info-btn" data-action="toggleDrainTooltip" title="How is this calculated?">
                             <svg class="icon-inline" style="width: 0.875rem; height: 0.875rem;" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line></svg>
                         </button>
                     </div>
@@ -293,11 +305,11 @@
                 <div id="drain-tooltip-popover" class="tooltip-popover hidden">
                     <div class="tooltip-header">
                         <strong style="color: var(--teal-400);">Daily Drain Rate Calculation</strong>
-                        <button onclick="toggleDrainTooltip(event)" style="background:none; border:none; color: var(--text-muted); cursor:pointer; font-size: 1rem;">&times;</button>
+                        <button data-action="toggleDrainTooltip" style="background:none; border:none; color: var(--text-muted); cursor:pointer; font-size: 1rem;">&times;</button>
                     </div>
                     <div style="display: flex; flex-direction: column; gap: 0.4rem; line-height: 1.4;">
                         <p>• <strong>Standard Reference</strong>: Standard target rate is ~14.3%/day (7 days battery life).</p>
-                        <p>• <strong>Empirical Measurement</strong>: Once the service logs 24+ hours of real battery data for this ring, this rate automatically updates to calculate its <strong>exact real-world drain rate</strong>.</p>
+                        <p>• <strong>Empirical Measurement</strong>: Once ~6 hours of discharge data are logged, the rate is measured from the last 72 hours (falling back to 30 days). Charging periods are excluded, so a top-up doesn't skew the result.</p>
                     </div>
                 </div>
             </div>
@@ -322,6 +334,28 @@
 
         </div>
 
+        <!-- Multi-Ring Comparison (shown when 2+ rings are registered) -->
+        <div id="comparison-card" class="card hidden">
+            <div class="chart-header-row" style="margin-bottom: 0.5rem;">
+                <h2 class="section-title">💍 Ring Comparison</h2>
+            </div>
+            <div class="table-wrapper">
+                <table class="data-table">
+                    <thead>
+                        <tr>
+                            <th>Ring</th>
+                            <th>Battery</th>
+                            <th>Drain Rate</th>
+                            <th>Est. Remaining</th>
+                            <th>Health</th>
+                            <th>Last Synced</th>
+                        </tr>
+                    </thead>
+                    <tbody id="comparison-tbody"></tbody>
+                </table>
+            </div>
+        </div>
+
         <!-- Battery Charts Section -->
         <div class="grid-charts">
 
@@ -340,14 +374,15 @@
                             <input type="date" id="custom-start-date" class="input-field" style="padding: 0.15rem 0.25rem; font-size: 0.8rem; background: transparent; border: none; color: white;">
                             <span style="color: var(--text-muted); font-size: 0.75rem;">to</span>
                             <input type="date" id="custom-end-date" class="input-field" style="padding: 0.15rem 0.25rem; font-size: 0.8rem; background: transparent; border: none; color: white;">
-                            <button onclick="applyCustomDateRange()" class="btn btn-primary" style="padding: 0.15rem 0.5rem; font-size: 0.75rem; border-radius: 0.25rem;">Go</button>
+                            <button data-action="applyCustomDateRange" class="btn btn-primary" style="padding: 0.15rem 0.5rem; font-size: 0.75rem; border-radius: 0.25rem;">Go</button>
                         </div>
-                        <select id="history-days-select" onchange="onHistoryDaysChange()" class="select-dropdown">
+                        <select id="history-days-select" data-change="onHistoryDaysChange" class="select-dropdown">
                             <option value="7">7 Days</option>
                             <option value="14">14 Days</option>
                             <option value="30" selected>30 Days</option>
                             <option value="90">90 Days</option>
                             <option value="365">1 Year (All History)</option>
+                            <option value="custom">Custom Range...</option>
                         </select>
                     </div>
                 </div>
@@ -413,9 +448,9 @@
                         <input type="date" id="drain-custom-start-date" class="input-field" style="padding: 0.15rem 0.25rem; font-size: 0.8rem; background: transparent; border: none; color: white;">
                         <span style="color: var(--text-muted); font-size: 0.75rem;">to</span>
                         <input type="date" id="drain-custom-end-date" class="input-field" style="padding: 0.15rem 0.25rem; font-size: 0.8rem; background: transparent; border: none; color: white;">
-                        <button onclick="applyDrainCustomDateRange()" class="btn btn-primary" style="padding: 0.15rem 0.5rem; font-size: 0.75rem; border-radius: 0.25rem;">Go</button>
+                        <button data-action="applyDrainCustomDateRange" class="btn btn-primary" style="padding: 0.15rem 0.5rem; font-size: 0.75rem; border-radius: 0.25rem;">Go</button>
                     </div>
-                    <select id="drain-days-select" onchange="onDrainDaysChange()" class="select-dropdown">
+                    <select id="drain-days-select" data-change="onDrainDaysChange" class="select-dropdown">
                         <option value="7">7 Days</option>
                         <option value="14">14 Days</option>
                         <option value="30" selected>30 Days</option>
@@ -502,14 +537,14 @@
                     <svg class="icon-inline" style="color: var(--teal-400);" viewBox="0 0 24 24"><circle cx="7.5" cy="15.5" r="5.5"></circle><path d="m21 2-9.6 9.6"></path><path d="m15.5 7.5 3 3.5"></path></svg>
                     Register Oura Ring Profile
                 </h3>
-                <button onclick="closeAddRingModal()" class="btn-icon">
+                <button data-action="closeAddRingModal" class="btn-icon">
                     <svg class="icon-inline" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
                 </button>
             </div>
 
             <p style="font-size: 0.75rem; color: var(--text-secondary); line-height: 1.4;">
                 Enter a custom label (e.g., <strong>Wife's Ring</strong>) and its Oura Personal Access Token from 
-                <a href="https://cloud.ouraring.com/personal-access-tokens" target="_blank" style="color: var(--teal-400); text-decoration: underline;">cloud.ouraring.com</a>.
+                <a href="https://cloud.ouraring.com/personal-access-tokens" target="_blank" rel="noopener noreferrer" style="color: var(--teal-400); text-decoration: underline;">cloud.ouraring.com</a>.
             </p>
 
             <div id="modal-error" class="modal-error-alert hidden">
@@ -519,32 +554,32 @@
 
             <div>
                 <label style="display: block; font-size: 0.75rem; font-weight: 600; color: var(--text-secondary); margin-bottom: 0.35rem;">Ring Label / Owner Name</label>
-                <input type="text" id="ring-label-input" placeholder="e.g. Wife's Oura Ring" class="input-field">
+                <input type="text" id="ring-label-input" maxlength="100" placeholder="e.g. Wife's Oura Ring" class="input-field">
             </div>
 
             <div>
                 <label style="display: block; font-size: 0.75rem; font-weight: 600; color: var(--text-secondary); margin-bottom: 0.35rem;">Choose Icon / Emoji</label>
                 <div class="emoji-grid" id="new-ring-emoji-grid">
-                    <button class="emoji-btn active" onclick="selectNewEmoji('💍')">💍</button>
-                    <button class="emoji-btn" onclick="selectNewEmoji('⚡')">⚡</button>
-                    <button class="emoji-btn" onclick="selectNewEmoji('👑')">👑</button>
-                    <button class="emoji-btn" onclick="selectNewEmoji('🌸')">🌸</button>
-                    <button class="emoji-btn" onclick="selectNewEmoji('🖤')">🖤</button>
-                    <button class="emoji-btn" onclick="selectNewEmoji('🐺')">🐺</button>
-                    <button class="emoji-btn" onclick="selectNewEmoji('🦁')">🦁</button>
-                    <button class="emoji-btn" onclick="selectNewEmoji('💎')">💎</button>
-                    <button class="emoji-btn" onclick="selectNewEmoji('🚀')">🚀</button>
+                    <button class="emoji-btn active" data-action="selectNewEmoji" data-arg="💍">💍</button>
+                    <button class="emoji-btn" data-action="selectNewEmoji" data-arg="⚡">⚡</button>
+                    <button class="emoji-btn" data-action="selectNewEmoji" data-arg="👑">👑</button>
+                    <button class="emoji-btn" data-action="selectNewEmoji" data-arg="🌸">🌸</button>
+                    <button class="emoji-btn" data-action="selectNewEmoji" data-arg="🖤">🖤</button>
+                    <button class="emoji-btn" data-action="selectNewEmoji" data-arg="🐺">🐺</button>
+                    <button class="emoji-btn" data-action="selectNewEmoji" data-arg="🦁">🦁</button>
+                    <button class="emoji-btn" data-action="selectNewEmoji" data-arg="💎">💎</button>
+                    <button class="emoji-btn" data-action="selectNewEmoji" data-arg="🚀">🚀</button>
                 </div>
             </div>
 
             <div>
                 <label style="display: block; font-size: 0.75rem; font-weight: 600; color: var(--text-secondary); margin-bottom: 0.35rem;">Personal Access Token (OURA_PAT)</label>
-                <input type="password" id="pat-input" placeholder="e.g. OURA_PAT_xxx..." class="input-field">
+                <input type="password" id="pat-input" autocomplete="off" spellcheck="false" placeholder="e.g. OURA_PAT_xxx..." class="input-field">
             </div>
 
             <div style="display: flex; justify-content: flex-end; gap: 0.75rem; margin-top: 0.5rem;">
-                <button onclick="closeAddRingModal()" class="btn btn-secondary">Cancel</button>
-                <button id="save-ring-btn" onclick="saveNewRing()" class="btn btn-primary">Save & Connect Ring</button>
+                <button data-action="closeAddRingModal" class="btn btn-secondary">Cancel</button>
+                <button id="save-ring-btn" data-action="saveNewRing" class="btn btn-primary">Save & Connect Ring</button>
             </div>
         </div>
     </div>
@@ -556,65 +591,70 @@
                 <h3 style="font-size: 1rem; font-weight: 700; color: #fff; display: flex; align-items: center; gap: 0.5rem;">
                     ⚙️ Settings & Ring Customization
                 </h3>
-                <button onclick="closeSettingsModal()" class="btn-icon">
+                <button data-action="closeSettingsModal" class="btn-icon">
                     <svg class="icon-inline" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
                 </button>
             </div>
 
             <div class="settings-nav">
-                <button class="settings-tab-btn active" onclick="switchSettingsTab('profiles')">💍 Ring Profiles</button>
-                <button class="settings-tab-btn" onclick="switchSettingsTab('export')">📥 CSV & Data Export</button>
+                <button class="settings-tab-btn active" data-action="switchSettingsTab" data-arg="profiles">💍 Ring Profiles</button>
+                <button class="settings-tab-btn" data-action="switchSettingsTab" data-arg="export">📥 CSV & Data Export</button>
             </div>
 
             <!-- Tab 1: Ring Profiles -->
             <div id="tab-profiles" style="display: flex; flex-direction: column; gap: 1rem;">
                 <div>
                     <label style="display: block; font-size: 0.75rem; font-weight: 600; color: var(--text-secondary); margin-bottom: 0.35rem;">Select Ring Profile to Edit</label>
-                    <select id="settings-ring-select" onchange="loadSettingsForSelectedRing()" class="input-field">
+                    <select id="settings-ring-select" data-change="loadSettingsForSelectedRing" class="input-field">
                         <!-- Populated dynamically -->
                     </select>
                 </div>
 
                 <div>
                     <label style="display: block; font-size: 0.75rem; font-weight: 600; color: var(--text-secondary); margin-bottom: 0.35rem;">Ring Custom Name</label>
-                    <input type="text" id="edit-ring-label" class="input-field">
+                    <input type="text" id="edit-ring-label" maxlength="100" class="input-field">
                 </div>
 
                 <div>
                     <label style="display: block; font-size: 0.75rem; font-weight: 600; color: var(--text-secondary); margin-bottom: 0.35rem;">Choose Emoji Icon</label>
                     <div class="emoji-grid" id="edit-ring-emoji-grid">
-                        <button class="emoji-btn" onclick="selectEditEmoji('💍')">💍</button>
-                        <button class="emoji-btn" onclick="selectEditEmoji('⚡')">⚡</button>
-                        <button class="emoji-btn" onclick="selectEditEmoji('👑')">👑</button>
-                        <button class="emoji-btn" onclick="selectEditEmoji('🌸')">🌸</button>
-                        <button class="emoji-btn" onclick="selectEditEmoji('🖤')">🖤</button>
-                        <button class="emoji-btn" onclick="selectEditEmoji('🐺')">🐺</button>
-                        <button class="emoji-btn" onclick="selectEditEmoji('🦁')">🦁</button>
-                        <button class="emoji-btn" onclick="selectEditEmoji('💎')">💎</button>
-                        <button class="emoji-btn" onclick="selectEditEmoji('🚀')">🚀</button>
+                        <button class="emoji-btn" data-action="selectEditEmoji" data-arg="💍">💍</button>
+                        <button class="emoji-btn" data-action="selectEditEmoji" data-arg="⚡">⚡</button>
+                        <button class="emoji-btn" data-action="selectEditEmoji" data-arg="👑">👑</button>
+                        <button class="emoji-btn" data-action="selectEditEmoji" data-arg="🌸">🌸</button>
+                        <button class="emoji-btn" data-action="selectEditEmoji" data-arg="🖤">🖤</button>
+                        <button class="emoji-btn" data-action="selectEditEmoji" data-arg="🐺">🐺</button>
+                        <button class="emoji-btn" data-action="selectEditEmoji" data-arg="🦁">🦁</button>
+                        <button class="emoji-btn" data-action="selectEditEmoji" data-arg="💎">💎</button>
+                        <button class="emoji-btn" data-action="selectEditEmoji" data-arg="🚀">🚀</button>
                     </div>
                 </div>
 
                 <div>
                     <label style="display: block; font-size: 0.75rem; font-weight: 600; color: var(--text-secondary); margin-bottom: 0.35rem;">Accent Color Tag</label>
                     <div class="color-grid" id="edit-ring-color-grid">
-                        <button class="color-btn active" style="background: rgba(45, 212, 191, 0.2); border-color: var(--teal-400); color: var(--teal-400);" onclick="selectColorTag('teal')">Teal</button>
-                        <button class="color-btn" style="background: rgba(52, 211, 153, 0.2); border-color: var(--emerald-400); color: var(--emerald-400);" onclick="selectColorTag('emerald')">Emerald</button>
-                        <button class="color-btn" style="background: rgba(248, 113, 113, 0.2); border-color: var(--rose-400); color: var(--rose-400);" onclick="selectColorTag('rose')">Rose Gold</button>
-                        <button class="color-btn" style="background: rgba(251, 191, 36, 0.2); border-color: var(--amber-400); color: var(--amber-400);" onclick="selectColorTag('amber')">Amber</button>
-                        <button class="color-btn" style="background: rgba(192, 132, 252, 0.2); border-color: var(--purple-400); color: var(--purple-400);" onclick="selectColorTag('purple')">Purple</button>
-                        <button class="color-btn" style="background: rgba(148, 163, 184, 0.2); border-color: var(--stealth-400); color: var(--stealth-400);" onclick="selectColorTag('stealth')">Stealth Grey</button>
+                        <button class="color-btn active" style="background: rgba(45, 212, 191, 0.2); border-color: var(--teal-400); color: var(--teal-400);" data-action="selectColorTag" data-arg="teal">Teal</button>
+                        <button class="color-btn" style="background: rgba(52, 211, 153, 0.2); border-color: var(--emerald-400); color: var(--emerald-400);" data-action="selectColorTag" data-arg="emerald">Emerald</button>
+                        <button class="color-btn" style="background: rgba(248, 113, 113, 0.2); border-color: var(--rose-400); color: var(--rose-400);" data-action="selectColorTag" data-arg="rose">Rose Gold</button>
+                        <button class="color-btn" style="background: rgba(251, 191, 36, 0.2); border-color: var(--amber-400); color: var(--amber-400);" data-action="selectColorTag" data-arg="amber">Amber</button>
+                        <button class="color-btn" style="background: rgba(192, 132, 252, 0.2); border-color: var(--purple-400); color: var(--purple-400);" data-action="selectColorTag" data-arg="purple">Purple</button>
+                        <button class="color-btn" style="background: rgba(148, 163, 184, 0.2); border-color: var(--stealth-400); color: var(--stealth-400);" data-action="selectColorTag" data-arg="stealth">Stealth Grey</button>
                     </div>
                 </div>
 
                 <div>
+                    <label for="edit-target-days" style="display: block; font-size: 0.75rem; font-weight: 600; color: var(--text-secondary); margin-bottom: 0.35rem;">Target Battery Life (days per charge)</label>
+                    <input type="number" id="edit-target-days" min="1" max="30" step="0.5" class="input-field">
+                </div>
+
+                <div>
                     <label style="display: block; font-size: 0.75rem; font-weight: 600; color: var(--text-secondary); margin-bottom: 0.35rem;">Update Personal Access Token (Optional)</label>
-                    <input type="password" id="edit-pat" placeholder="Leave empty to keep current PAT" class="input-field">
+                    <input type="password" id="edit-pat" autocomplete="off" spellcheck="false" placeholder="Leave empty to keep current PAT" class="input-field">
                 </div>
 
                 <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 0.5rem;">
-                    <button onclick="deleteCurrentRingProfile()" class="btn btn-danger">🗑️ Remove Ring Profile</button>
-                    <button onclick="saveRingSettings()" class="btn btn-primary">Save Profile Changes</button>
+                    <button data-action="deleteCurrentRingProfile" class="btn btn-danger">🗑️ Remove Ring Profile</button>
+                    <button data-action="saveRingSettings" class="btn btn-primary">Save Profile Changes</button>
                 </div>
             </div>
 
@@ -625,7 +665,7 @@
                     <p style="font-size: 0.75rem; color: var(--text-secondary); line-height: 1.4; margin-bottom: 1rem;">
                         Force-sync all historical battery telemetry stored in your Oura Cloud profile since the day your ring was paired.
                     </p>
-                    <button onclick="triggerBackfill()" class="btn btn-primary">
+                    <button data-action="triggerBackfill" class="btn btn-primary">
                         🔄 Sync Full History Now
                     </button>
                 </div>
@@ -635,7 +675,7 @@
                     <p style="font-size: 0.75rem; color: var(--text-secondary); line-height: 1.4; margin-bottom: 1rem;">
                         Download raw battery level logs, timestamps, hardware codes, and firmware versions formatted for Excel / Home Assistant / Grafana.
                     </p>
-                    <button onclick="exportCsvData()" class="btn btn-primary">
+                    <button data-action="exportCsvData" class="btn btn-primary">
                         📥 Download Battery Logs CSV
                     </button>
                 </div>
@@ -643,704 +683,6 @@
         </div>
     </div>
 
-    <script>
-        let batteryChart = null;
-        let drainRateChart = null;
-        let activeRingId = null;
-        let currentRingsList = [];
-        let selectedNewEmoji = '💍';
-        let selectedEditEmoji = '💍';
-        let selectedColorTag = 'teal';
-
-        document.addEventListener("DOMContentLoaded", async () => {
-            initChart();
-            await fetchRings();
-            refreshBatteryData();
-            setInterval(refreshBatteryData, 60000);
-        });
-
-        async function fetchRings() {
-            try {
-                const res = await fetch("/api/rings");
-                const data = await res.json();
-                currentRingsList = data.rings || [];
-                const select = document.getElementById("active-ring-select");
-                const mockBanner = document.getElementById("mock-banner");
-
-                if (currentRingsList.length === 0) {
-                    select.innerHTML = `<option value="">No rings added</option>`;
-                    mockBanner.classList.remove("hidden");
-                    activeRingId = null;
-                    return;
-                }
-
-                mockBanner.classList.add("hidden");
-                select.innerHTML = currentRingsList.map(r => `<option value="${r.id}">${r.emoji || '💍'} ${r.label} (${r.battery_level ? r.battery_level + '%' : '--'})</option>`).join("");
-
-                const saved = localStorage.getItem("selected_ring_id");
-                if (saved && currentRingsList.some(r => r.id == saved)) {
-                    activeRingId = parseInt(saved);
-                    select.value = activeRingId;
-                } else {
-                    activeRingId = currentRingsList[0].id;
-                    select.value = activeRingId;
-                }
-            } catch (e) {
-                console.error("Error fetching rings list:", e);
-            }
-        }
-
-        function selectRingDirectly(ringId) {
-            activeRingId = ringId;
-            localStorage.setItem("selected_ring_id", ringId);
-            document.getElementById("active-ring-select").value = ringId;
-            refreshBatteryData();
-        }
-
-        function onRingSelectionChange() {
-            const val = document.getElementById("active-ring-select").value;
-            if (val) {
-                activeRingId = parseInt(val);
-                localStorage.setItem("selected_ring_id", activeRingId);
-                refreshBatteryData();
-            }
-        }
-
-        async function refreshBatteryData() {
-            checkAppVersion();
-            await fetchMetrics();
-            fetchBatteryHistory();
-            fetchDrainRateHistory();
-            fetchCharges();
-            fetchMultiRingComparison();
-        }
-
-        async function checkAppVersion() {
-            try {
-                const res = await fetch("/api/version");
-                const data = await res.json();
-                if (data.current_version) {
-                    const vBadge = document.getElementById("app-version-badge");
-                    if (vBadge) vBadge.innerText = data.current_version;
-                }
-                if (data.update_available) {
-                    const badge = document.getElementById("update-nav-badge");
-                    const txt = document.getElementById("latest-ver-text");
-                    if (txt) txt.innerText = data.latest_version;
-                    if (badge) {
-                        badge.href = data.release_url || "https://github.com/cipriani14/oura-ring-battery-health-tracker/releases";
-                        badge.classList.remove("hidden");
-                    }
-                }
-            } catch (e) {
-                console.debug("Version check notice:", e);
-            }
-        }
-
-        async function triggerBackfill() {
-            if (!activeRingId) return;
-            showToast("Syncing full history from Oura Cloud...");
-            try {
-                const res = await fetch(`/api/rings/${activeRingId}/backfill`, { method: "POST" });
-                const data = await res.json();
-                showToast(`Backfilled ${data.count || 0} historical logs!`);
-                refreshBatteryData();
-            } catch (e) {
-                alert("Failed to backfill history: " + e.message);
-            }
-        }
-
-        function showToast(msg) {
-            const toast = document.getElementById("toast-notification");
-            const text = document.getElementById("toast-message");
-            text.innerText = msg;
-            toast.classList.remove("hidden");
-            setTimeout(() => { toast.classList.add("hidden"); }, 3500);
-        }
-
-        function toggleDrainTooltip(e) {
-            if (e) e.stopPropagation();
-            const popover = document.getElementById("drain-tooltip-popover");
-            popover.classList.toggle("hidden");
-        }
-
-        async function fetchMetrics() {
-            try {
-                const url = activeRingId ? `/api/battery/metrics?ring_id=${activeRingId}` : "/api/battery/metrics";
-                const res = await fetch(url);
-                const data = await res.json();
-
-                const level = data.battery_level || 85;
-                document.getElementById("card-battery-level").innerText = level;
-                document.getElementById("active-ring-emoji-tag").innerText = data.emoji || '💍';
-                
-                const bar = document.getElementById("card-battery-bar");
-                const alertBadge = document.getElementById("low-battery-alert-badge");
-                bar.style.width = `${level}%`;
-                
-                // LOW BATTERY ALERT THRESHOLD: STRICTLY <= 25%
-                if (level <= 25) {
-                    bar.className = "progress-fill low-battery";
-                    alertBadge.classList.remove("hidden");
-                    alertBadge.style.display = "inline-flex";
-                } else {
-                    bar.className = "progress-fill";
-                    alertBadge.classList.add("hidden");
-                    alertBadge.style.display = "none";
-                    
-                    if (data.color_tag === 'emerald') bar.style.backgroundColor = 'var(--emerald-400)';
-                    else if (data.color_tag === 'rose') bar.style.backgroundColor = 'var(--rose-400)';
-                    else if (data.color_tag === 'amber') bar.style.backgroundColor = 'var(--amber-400)';
-                    else if (data.color_tag === 'purple') bar.style.backgroundColor = 'var(--purple-400)';
-                    else if (data.color_tag === 'stealth') bar.style.backgroundColor = 'var(--stealth-400)';
-                    else bar.style.backgroundColor = 'var(--teal-400)';
-                }
-
-                document.getElementById("card-battery-state").innerText = data.is_charging ? "Charging ⚡" : (data.battery_status || "Normal");
-                
-                document.getElementById("card-est-days").innerText = data.est_days_remaining || '5.8';
-                document.getElementById("card-est-hours").innerText = `~${data.est_hours_remaining || 138} hours remaining`;
-                
-                document.getElementById("card-drain-rate").innerText = data.discharge_rate_per_day || '14.3';
-                
-                const drainBadge = document.getElementById("card-drain-badge");
-                if (data.is_calculated) {
-                    drainBadge.innerHTML = `<span class="badge-tag tag-emerald">Measured Rate</span>`;
-                } else {
-                    drainBadge.innerHTML = `<span class="badge-tag tag-blue">Standard Target (~7d)</span>`;
-                }
-
-                document.getElementById("card-health-rating").innerText = data.battery_health_rating || 'Excellent';
-                document.getElementById("card-hardware").innerText = data.hardware_type || 'Oura Ring';
-                document.getElementById("card-firmware").innerText = data.firmware_version || 'Latest';
-
-                const actRow = document.getElementById("card-activation-row");
-                const actDate = document.getElementById("card-activation-date");
-                if (data.activation_date) {
-                    actDate.innerText = data.activation_date;
-                    actRow.classList.remove("hidden");
-                    
-                    // Update both chart dropdowns dynamically based on ring age
-                    const ageDays = Math.max(1, Math.floor((new Date() - new Date(data.activation_date)) / (1000 * 60 * 60 * 24)));
-                    
-                    const updateDropdown = (selectId) => {
-                        const select = document.getElementById(selectId);
-                        if (!select) return;
-                        const currentVal = select.value;
-                        let optionsHTML = '';
-                        
-                        if (ageDays >= 7) optionsHTML += `<option value="7">7 Days</option>`;
-                        if (ageDays >= 14) optionsHTML += `<option value="14">14 Days</option>`;
-                        if (ageDays >= 30) optionsHTML += `<option value="30">30 Days</option>`;
-                        if (ageDays >= 90) optionsHTML += `<option value="90">90 Days</option>`;
-                        
-                        if (ageDays > 0 && ageDays < 365) {
-                            optionsHTML += `<option value="${ageDays}">All History (${ageDays} Days)</option>`;
-                        } else if (ageDays >= 365) {
-                            optionsHTML += `<option value="365">All History (1 Year+)</option>`;
-                        }
-                        
-                        if (!optionsHTML) optionsHTML = `<option value="${ageDays}">All History (${ageDays} Days)</option>`;
-                        optionsHTML += `<option value="custom">Custom Range...</option>`;
-                        
-                        select.innerHTML = optionsHTML;
-                        
-                        if (currentVal && currentVal !== "custom" && Array.from(select.options).some(o => o.value === currentVal)) {
-                            select.value = currentVal;
-                        } else if (Array.from(select.options).some(o => o.value === "30")) {
-                            select.value = "30";
-                        } else {
-                            // Default to All History or highest available preset if <30 days
-                            select.value = select.options[select.options.length - 2] ? select.options[select.options.length - 2].value : select.options[0].value;
-                        }
-                    };
-
-                    updateDropdown("history-days-select");
-                    updateDropdown("drain-days-select");
-                } else {
-                    actRow.classList.add("hidden");
-                }
-
-                document.getElementById("health-drain-desc").innerHTML = `Ring <strong>'${data.emoji || '💍'} ${data.label || 'Ring'}'</strong> averages <strong>~${data.discharge_rate_per_day || 14.3}% battery drain per 24 hours</strong>, providing an estimated ${data.est_days_remaining || 5.8} days of active monitoring.`;
-
-                if (data.last_synced) {
-                    const dt = new Date(data.last_synced);
-                    document.getElementById("card-last-sync").innerText = `Synced: ${dt.toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}`;
-                }
-            } catch (e) {
-                console.error("Error fetching battery metrics:", e);
-            }
-        }
-
-        function onHistoryDaysChange() {
-            const val = document.getElementById("history-days-select").value;
-            const customPicker = document.getElementById("custom-date-picker");
-            if (val === "custom") {
-                customPicker.classList.remove("hidden");
-            } else {
-                customPicker.classList.add("hidden");
-                document.getElementById("custom-start-date").value = "";
-                document.getElementById("custom-end-date").value = "";
-                fetchBatteryHistory();
-                fetchDrainRateHistory();
-                fetchCharges();
-            }
-        }
-
-        function applyCustomDateRange() {
-            const start = document.getElementById("custom-start-date").value;
-            const end = document.getElementById("custom-end-date").value;
-            if (start && end) {
-                fetchBatteryHistory();
-                fetchDrainRateHistory();
-                fetchCharges();
-            } else {
-                showToast("Please select both a start and end date.");
-            }
-        }
-
-        async function fetchBatteryHistory() {
-            const daysSelect = document.getElementById("history-days-select").value;
-            let days = 30;
-            let url = activeRingId ? `/api/battery/history?ring_id=${activeRingId}` : `/api/battery/history?`;
-            
-            if (daysSelect === "custom") {
-                const startDate = document.getElementById("custom-start-date").value;
-                const endDate = document.getElementById("custom-end-date").value;
-                if (!startDate || !endDate) return;
-                url += `&start_date=${startDate}&end_date=${endDate}`;
-                days = Math.max(1, Math.floor((new Date(endDate) - new Date(startDate)) / (1000 * 60 * 60 * 24)));
-            } else {
-                days = daysSelect;
-                url += `&days=${daysSelect}`;
-            }
-
-            try {
-                const res = await fetch(url);
-                const data = await res.json();
-                const history = data.history || [];
-                const subtext = document.getElementById("chart-subtext");
-
-                if (!data.is_mock) {
-                    subtext.innerHTML = `<span class="badge-tag tag-emerald">Live Telemetry Active</span> Loaded ${history.length} historical battery records.`;
-                } else {
-                    subtext.innerText = "Tracks continuous drain slope and detects charge cycles.";
-                }
-
-                const labels = history.map(h => new Date(h.timestamp).toLocaleDateString([], {month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'}));
-                const levels = history.map(h => h.battery_level);
-
-                if (batteryChart) {
-                    batteryChart.data.labels = labels;
-                    batteryChart.data.datasets[0].data = levels;
-                    
-                    // Hide dots (points) for time ranges longer than 7 days to keep the line sleek
-                    if (parseInt(days) > 7) {
-                        batteryChart.data.datasets[0].pointRadius = 0;
-                        batteryChart.data.datasets[0].pointHoverRadius = 5;
-                    } else {
-                        batteryChart.data.datasets[0].pointRadius = 3.5;
-                        batteryChart.data.datasets[0].pointHoverRadius = 6;
-                    }
-                    
-                    batteryChart.update();
-                }
-            } catch (e) {
-                console.error("Error fetching battery history:", e);
-            }
-        }
-
-        function onDrainDaysChange() {
-            const val = document.getElementById("drain-days-select").value;
-            const customPicker = document.getElementById("drain-custom-date-picker");
-            if (val === "custom") {
-                customPicker.classList.remove("hidden");
-            } else {
-                customPicker.classList.add("hidden");
-                document.getElementById("drain-custom-start-date").value = "";
-                document.getElementById("drain-custom-end-date").value = "";
-                fetchDrainRateHistory();
-            }
-        }
-
-        function applyDrainCustomDateRange() {
-            const start = document.getElementById("drain-custom-start-date").value;
-            const end = document.getElementById("drain-custom-end-date").value;
-            if (start && end) {
-                fetchDrainRateHistory();
-            } else {
-                showToast("Please select both a start and end date.");
-            }
-        }
-
-        async function fetchDrainRateHistory() {
-            const daysSelect = document.getElementById("drain-days-select").value;
-            let days = 30;
-            let url = activeRingId ? `/api/battery/drain_rate_history?ring_id=${activeRingId}` : `/api/battery/drain_rate_history?`;
-
-            if (daysSelect === "custom") {
-                const startDate = document.getElementById("drain-custom-start-date").value;
-                const endDate = document.getElementById("drain-custom-end-date").value;
-                if (!startDate || !endDate) return;
-                days = Math.max(1, Math.floor((new Date(endDate) - new Date(startDate)) / (1000 * 60 * 60 * 24)));
-                url += `&days=${days}`;
-            } else {
-                days = daysSelect;
-                url += `&days=${daysSelect}`;
-            }
-
-            try {
-                const res = await fetch(url);
-                const data = await res.json();
-                const daily = data.daily_drain || [];
-
-                const labels = daily.map(d => d.display_date);
-                const rates = daily.map(d => d.drain_rate_per_day);
-
-                if (drainRateChart) {
-                    drainRateChart.data.labels = labels;
-                    drainRateChart.data.datasets[0].data = rates;
-                    
-                    if (parseInt(days) > 14) {
-                        drainRateChart.data.datasets[0].pointRadius = 2.5;
-                    } else {
-                        drainRateChart.data.datasets[0].pointRadius = 4;
-                    }
-                    drainRateChart.update();
-                }
-            } catch (e) {
-                console.error("Error fetching drain rate history:", e);
-            }
-        }
-
-        async function fetchCharges() {
-            const daysSelect = document.getElementById("history-days-select").value;
-            let url = activeRingId ? `/api/battery/charges?ring_id=${activeRingId}` : `/api/battery/charges?`;
-            
-            if (daysSelect === "custom") {
-                const startDate = document.getElementById("custom-start-date").value;
-                const endDate = document.getElementById("custom-end-date").value;
-                if (!startDate || !endDate) return;
-                url += `&start_date=${startDate}&end_date=${endDate}`;
-            } else {
-                url += `&days=${daysSelect}`;
-            }
-
-            try {
-                const res = await fetch(url);
-                const data = await res.json();
-                const charges = data.charges || [];
-                const tbody = document.getElementById("charge-history-tbody");
-
-                const statInterval = document.getElementById("stat-avg-interval");
-                const statDuration = document.getElementById("stat-avg-duration");
-                if (statInterval) statInterval.innerText = data.avg_charge_interval_days || '5.4';
-                if (statDuration) statDuration.innerText = data.avg_charge_duration_minutes || '68';
-
-                if (charges.length === 0) {
-                    const msg = !data.is_mock 
-                        ? "No charge cycles recorded since live tracking started today. Place your ring on its charger to log charging duration and speed (%/hr)."
-                        : "No charging cycles logged yet.";
-                    tbody.innerHTML = `<tr><td colspan="6" style="text-align: center; color: var(--text-muted); padding: 1.5rem;">${msg}</td></tr>`;
-                    return;
-                }
-
-                tbody.innerHTML = charges.map(c => {
-                    const startStr = new Date(c.start_time).toLocaleString([], {month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'});
-                    const endStr = c.end_time ? new Date(c.end_time).toLocaleString([], {month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'}) : 'In Progress';
-                    const speedStr = c.charge_speed_pct_per_hr ? `+${c.charge_speed_pct_per_hr}%/hr` : '--';
-                    
-                    return `
-                        <tr>
-                            <td style="font-family: monospace;">${startStr}</td>
-                            <td style="font-family: monospace;">${endStr}</td>
-                            <td><span class="badge-tag tag-rose">${c.start_level}%</span></td>
-                            <td><span class="badge-tag tag-emerald">${c.end_level}%</span></td>
-                            <td style="font-weight: 600;">${c.duration_minutes || '--'} mins</td>
-                            <td style="font-weight: 700; color: var(--amber-400);">${speedStr}</td>
-                        </tr>
-                    `;
-                }).join("");
-            } catch (e) {
-                console.error("Error fetching charge events:", e);
-            }
-        }
-
-        function initChart() {
-            const ctx = document.getElementById("batteryCurveChart").getContext("2d");
-            
-            if (typeof Chart !== "undefined") {
-                const gradient = ctx.createLinearGradient(0, 0, 0, 300);
-                gradient.addColorStop(0, 'rgba(45, 212, 191, 0.35)');
-                gradient.addColorStop(1, 'rgba(45, 212, 191, 0.0)');
-
-                batteryChart = new Chart(ctx, {
-                    type: 'line',
-                    data: {
-                        labels: [],
-                        datasets: [{
-                            label: 'Battery Level (%)',
-                            data: [],
-                            borderColor: '#2dd4bf',
-                            borderWidth: 2,
-                            backgroundColor: gradient,
-                            fill: true,
-                            cubicInterpolationMode: 'monotone',
-                            pointRadius: 3.5,
-                            pointHoverRadius: 6,
-                            pointBackgroundColor: '#2dd4bf'
-                        }]
-                    },
-                    options: {
-                        responsive: true,
-                        maintainAspectRatio: false,
-                        plugins: { legend: { display: false } },
-                        scales: {
-                            y: { min: 0, max: 100, grid: { color: '#1e293b' }, ticks: { color: '#94a3b8' } },
-                            x: { grid: { color: '#0f172a' }, ticks: { color: '#94a3b8' } }
-                        }
-                    }
-                });
-
-                const drainCanvas = document.getElementById("drainRateLineChart");
-                if (drainCanvas) {
-                    const drainCtx = drainCanvas.getContext("2d");
-                    const drainGradient = drainCtx.createLinearGradient(0, 0, 0, 250);
-                    drainGradient.addColorStop(0, 'rgba(96, 165, 250, 0.35)');
-                    drainGradient.addColorStop(1, 'rgba(96, 165, 250, 0.0)');
-
-                    drainRateChart = new Chart(drainCtx, {
-                        type: 'line',
-                        data: {
-                            labels: [],
-                            datasets: [{
-                                label: 'Drain Rate (%/Day)',
-                                data: [],
-                                borderColor: '#60a5fa',
-                                borderWidth: 2.5,
-                                backgroundColor: drainGradient,
-                                fill: true,
-                                tension: 0.35,
-                                pointRadius: 4,
-                                pointHoverRadius: 7,
-                                pointBackgroundColor: '#60a5fa'
-                            }]
-                        },
-                        options: {
-                            responsive: true,
-                            maintainAspectRatio: false,
-                            plugins: {
-                                legend: { display: false },
-                                tooltip: {
-                                    callbacks: {
-                                        label: function(context) {
-                                            const val = context.parsed.y;
-                                            const daysLeft = val > 0 ? (100 / val).toFixed(1) : 7.0;
-                                            return `Daily Drain Rate: ${val}% / day (~${daysLeft}d total runtime)`;
-                                        }
-                                    }
-                                }
-                            },
-                            scales: {
-                                y: {
-                                    min: 0,
-                                    max: 40,
-                                    grid: { color: '#1e293b' },
-                                    ticks: {
-                                        color: '#94a3b8',
-                                        callback: function(val) { return val + '%/d'; }
-                                    }
-                                },
-                                x: { grid: { color: '#0f172a' }, ticks: { color: '#94a3b8' } }
-                            }
-                        }
-                    });
-                }
-            }
-        }
-
-        /* EMOJI & COLOR SELECTION LOGIC */
-        function selectNewEmoji(emoji) {
-            selectedNewEmoji = emoji;
-            const btns = document.querySelectorAll("#new-ring-emoji-grid .emoji-btn");
-            btns.forEach(b => b.classList.remove("active"));
-            event.target.classList.add("active");
-        }
-
-        function selectEditEmoji(emoji) {
-            selectedEditEmoji = emoji;
-            const btns = document.querySelectorAll("#edit-ring-emoji-grid .emoji-btn");
-            btns.forEach(b => {
-                if (b.innerText === emoji) b.classList.add("active");
-                else b.classList.remove("active");
-            });
-        }
-
-        function selectColorTag(color) {
-            selectedColorTag = color;
-            const btns = document.querySelectorAll("#edit-ring-color-grid .color-btn");
-            btns.forEach(b => b.classList.remove("active"));
-            event.target.classList.add("active");
-        }
-
-        function openAddRingModal() {
-            document.getElementById("modal-error").classList.add("hidden");
-            document.getElementById("addRingModal").classList.remove("hidden");
-        }
-        function closeAddRingModal() {
-            document.getElementById("addRingModal").classList.add("hidden");
-        }
-
-        function openSettingsModal() {
-            populateSettingsRingSelect();
-            document.getElementById("settingsModal").classList.remove("hidden");
-        }
-        function closeSettingsModal() {
-            document.getElementById("settingsModal").classList.add("hidden");
-        }
-
-        function switchSettingsTab(tab) {
-            const btns = document.querySelectorAll(".settings-tab-btn");
-            btns.forEach(b => b.classList.remove("active"));
-            
-            if (tab === 'profiles') {
-                btns[0].classList.add("active");
-                document.getElementById("tab-profiles").style.display = "flex";
-                document.getElementById("tab-export").style.display = "none";
-            } else {
-                btns[1].classList.add("active");
-                document.getElementById("tab-profiles").style.display = "none";
-                document.getElementById("tab-export").style.display = "flex";
-            }
-        }
-
-        function populateSettingsRingSelect() {
-            const select = document.getElementById("settings-ring-select");
-            select.innerHTML = currentRingsList.map(r => `<option value="${r.id}">${r.emoji || '💍'} ${r.label}</option>`).join("");
-            if (activeRingId) select.value = activeRingId;
-            loadSettingsForSelectedRing();
-        }
-
-        function loadSettingsForSelectedRing() {
-            const ringId = document.getElementById("settings-ring-select").value;
-            const ring = currentRingsList.find(r => r.id == ringId);
-            if (!ring) return;
-
-            document.getElementById("edit-ring-label").value = ring.label || "";
-            document.getElementById("edit-pat").value = "";
-
-            selectEditEmoji(ring.emoji || '💍');
-            selectColorTag(ring.color_tag || 'teal');
-        }
-
-        async function saveRingSettings() {
-            const ringId = document.getElementById("settings-ring-select").value;
-            const label = document.getElementById("edit-ring-label").value.trim();
-            const pat = document.getElementById("edit-pat").value.trim();
-
-            try {
-                const res = await fetch(`/api/rings/${ringId}`, {
-                    method: "PUT",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({
-                        label,
-                        emoji: selectedEditEmoji,
-                        color_tag: selectedColorTag,
-                        pat: pat || undefined
-                    })
-                });
-
-                if (!res.ok) {
-                    const data = await res.json();
-                    throw new Error(data.detail || "Failed to update profile.");
-                }
-
-                closeSettingsModal();
-                showToast(`Updated '${label}' profile!`);
-                await fetchRings();
-                refreshBatteryData();
-            } catch (e) {
-                alert(e.message);
-            }
-        }
-
-        async function deleteCurrentRingProfile() {
-            const ringId = document.getElementById("settings-ring-select").value;
-            const ring = currentRingsList.find(r => r.id == ringId);
-            if (!ring) return;
-
-            if (!confirm(`Are you sure you want to remove '${ring.label}'?`)) return;
-
-            try {
-                const res = await fetch(`/api/rings/${ringId}`, { method: "DELETE" });
-                if (!res.ok) throw new Error("Could not delete ring profile.");
-
-                closeSettingsModal();
-                showToast(`Removed '${ring.label}' profile.`);
-                activeRingId = null;
-                localStorage.removeItem("selected_ring_id");
-                await fetchRings();
-                refreshBatteryData();
-            } catch (e) {
-                alert(e.message);
-            }
-        }
-
-        function exportCsvData() {
-            const url = activeRingId ? `/api/export/csv?ring_id=${activeRingId}` : "/api/export/csv";
-            window.location.href = url;
-        }
-
-        async function saveNewRing() {
-            const labelInput = document.getElementById("ring-label-input");
-            const patInput = document.getElementById("pat-input");
-            const btn = document.getElementById("save-ring-btn");
-            const errorBox = document.getElementById("modal-error");
-            const errorText = document.getElementById("modal-error-text");
-
-            const label = labelInput.value.trim() || "Oura Ring";
-            const pat = patInput.value.trim();
-
-            if (!pat) {
-                errorText.innerText = "Please enter a valid Oura Personal Access Token.";
-                errorBox.classList.remove("hidden");
-                return;
-            }
-
-            errorBox.classList.add("hidden");
-            btn.disabled = true;
-            btn.innerText = "Validating...";
-
-            try {
-                const res = await fetch("/api/rings", {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ label, emoji: selectedNewEmoji, pat })
-                });
-                const data = await res.json();
-
-                if (!res.ok) {
-                    throw new Error(data.detail || "Failed to register ring.");
-                }
-
-                labelInput.value = "";
-                patInput.value = "";
-                closeAddRingModal();
-                showToast(`Registered '${label}' with full historical backfill!`);
-                await fetchRings();
-                if (data.ring && data.ring.id) {
-                    selectRingDirectly(data.ring.id);
-                } else {
-                    refreshBatteryData();
-                }
-            } catch (e) {
-                errorText.innerText = e.message || "Could not register ring.";
-                errorBox.classList.remove("hidden");
-            } finally {
-                btn.disabled = false;
-                btn.innerText = "Save & Connect Ring";
-            }
-        }
-    </script>
+    <script src="/static/app.js" defer></script>
 </body>
 </html>
