@@ -6,7 +6,6 @@
   <img src="https://img.shields.io/badge/Python-3.11+-3776AB?logo=python&logoColor=white" alt="Python 3.11+">
   <img src="https://img.shields.io/badge/FastAPI-0.100+-009688?logo=fastapi&logoColor=white" alt="FastAPI">
   <img src="https://img.shields.io/badge/Docker-Ready-2496ED?logo=docker&logoColor=white" alt="Docker Ready">
-  <img src="https://img.shields.io/badge/Tailwind_CSS-3.0-38BDF8?logo=tailwindcss&logoColor=white" alt="Tailwind CSS">
 </p>
 
 A specialized, lightweight web application built to monitor, analyze, and diagnose **Oura Ring battery health, discharge rates, and recharge cycles**. Yes, this was vibe-coded. No, I don't care if you hate me for it. 
@@ -32,7 +31,8 @@ A specialized, lightweight web application built to monitor, analyze, and diagno
 - **🩺 Battery Cell Health Rating**: Evaluates degradation by comparing actual daily drain against nominal baselines (12-15%/day for ~7-day runtime).
 - **📈 Discharge & Recharge Curves**: Interactive Chart.js graphs displaying continuous battery level history over 7, 14, 30, or 90 days.
 - **💍 Multi-Ring Support**: Manage and monitor multiple Oura rings simultaneously with custom labels, emojis, color tags, purchase dates, and individual target runtimes.
-- **🔒 Database Token Encryption at Rest**: Encrypts stored Oura Personal Access Tokens in SQLite using `SECRET_KEY` / `ENCRYPTION_KEY` and masks tokens in application logs.
+- **🔒 Token Encryption at Rest**: Oura Personal Access Tokens are encrypted in SQLite with Fernet (AES + HMAC) and are never returned by the API. Removing a ring erases its token.
+- **🔑 Optional Login**: Set `AUTH_PASSWORD` to protect the dashboard and API with a username and password.
 - **🚀 Automatic GitHub Release Update Checker**: Built-in `v1.0.1` versioning that notifies you directly in the dashboard when a new release tag is published on GitHub.
 - **🛡️ 100% Self-Hosted & Private**: Runs locally on your machine, server, or Docker container with persistent SQLite storage (`oura_tracker.db`).
 
@@ -52,9 +52,10 @@ A specialized, lightweight web application built to monitor, analyze, and diagno
    ```bash
    cp .env.example .env
    ```
-   Edit `.env` and paste your Oura Personal Access Token:
+   Edit `.env`, paste your Oura Personal Access Token and choose a dashboard password:
    ```env
    OURA_PAT=your_oura_personal_access_token_here
+   AUTH_PASSWORD=choose-a-long-password
    ```
 
 3. **Launch Container**:
@@ -90,11 +91,18 @@ A specialized, lightweight web application built to monitor, analyze, and diagno
    ```bash
    cp .env.example .env
    ```
-   Edit `.env` to include your `OURA_PAT`.
+   Edit `.env` to include your `OURA_PAT` (and `AUTH_PASSWORD` if other devices can reach the app). The file is loaded automatically.
 
 5. **Start Application**:
    ```bash
-   uvicorn app.main:app --host 0.0.0.0 --port 8000
+   uvicorn app.main:app --host 127.0.0.1 --port 8000
+   ```
+   Use `--host 0.0.0.0` only if other devices need access, and set `AUTH_PASSWORD` first.
+
+   To run the tests:
+   ```bash
+   pip install -r requirements-dev.txt
+   pytest
    ```
 
 6. **Access Dashboard**:
@@ -117,11 +125,17 @@ To allow the app to fetch your ring's battery metrics:
 
 | Variable | Default Value | Description |
 | :--- | :--- | :--- |
-| `OURA_PAT` | *(None)* | Default Oura Personal Access Token for the primary ring |
+| `OURA_PAT` | *(None)* | Oura Personal Access Token used to create the first ring on startup |
+| `AUTH_PASSWORD` | *(None)* | Enables a login (HTTP Basic auth) for the dashboard and API. **Set this whenever the app is reachable from other devices.** |
+| `AUTH_USERNAME` | `admin` | Username for the login |
+| `SECRET_KEY` | *(auto-generated)* | Key for encrypting stored tokens. If unset, a random key is created next to the database (`.oura_tracker_secret.key`, mode 0600). Back it up together with the database. |
 | `DATABASE_URL` | `sqlite:///./oura_tracker.db` | Connection string for SQLite persistent storage |
-| `POLL_INTERVAL_MINUTES` | `60` | Background polling frequency for Oura API (in minutes) |
-| `HOST` | `0.0.0.0` | Host bind address for Uvicorn |
-| `PORT` | `8000` | Port number for Uvicorn server |
+| `POLL_INTERVAL_MINUTES` | `60` | Background polling frequency for the Oura API (minimum 5) |
+| `ALLOWED_HOSTS` | *(any)* | Comma-separated `Host` header allow-list, e.g. `localhost,127.0.0.1,oura.lan`. Protects against DNS-rebinding. |
+| `ALLOWED_ORIGINS` | *(same origin)* | Extra origins allowed to make changes, for unusual reverse-proxy setups |
+| `UPDATE_CHECK` | `true` | Set to `false` to stop the app from checking GitHub for new releases |
+| `ENABLE_API_DOCS` | `false` | Set to `true` to serve the interactive API docs at `/docs` |
+| `LOG_LEVEL` | `INFO` | Python log level |
 
 ---
 
@@ -133,13 +147,22 @@ Because Oura syncs battery updates when your phone connects to the ring, the app
 - **Home Server / NAS**: Excellent candidate for home servers running **Unraid**, **Raspberry Pi**, **Synology**, or **Home Assistant** via Docker.
 - **Free/Low-Cost Cloud Hosting**: You can deploy this app to platforms like **Render**, **Railway**, **Fly.io**, or any cheap VPS ($3-5/mo) by setting your environment variables in their control panel.
 
+### 2. Security Notes
+- **Set `AUTH_PASSWORD`** before exposing the app beyond your own machine. Without it, anyone who can reach the port can view your battery history and add or remove rings (they still can't read your stored tokens).
+- **Use HTTPS** if you reach the app over the internet: put it behind a reverse proxy such as Caddy, Traefik or Nginx Proxy Manager. Basic auth over plain HTTP sends the password unencrypted.
+- **Back up `data/`** as a whole: it holds both the database and the generated encryption key.
+- The container runs as an unprivileged user, and the page loads no third-party scripts (Chart.js is bundled locally) under a strict Content-Security-Policy.
+- Upgrading from v1.0.1: stored tokens are re-encrypted automatically on first start. If you had set a custom `SECRET_KEY`, keep it set.
+
+Found a vulnerability? Please report it privately via [GitHub Security Advisories](https://github.com/cipriani14/oura-ring-battery-health-tracker/security/advisories/new) rather than a public issue.
+
 ---
 
 ## 🛠️ Tech Stack
 
 - **Backend**: FastAPI (Python 3.11), SQLAlchemy, Uvicorn
 - **Database**: SQLite
-- **Frontend**: Jinja2 Templates, Vanilla CSS, Tailwind CSS, Chart.js
+- **Frontend**: Jinja2 Templates, Vanilla CSS & JavaScript, Chart.js (bundled)
 - **Containerization**: Docker, Docker Compose
 
 ---

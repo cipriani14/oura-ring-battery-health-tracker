@@ -38,7 +38,8 @@ class OuraClient:
                 else:
                     return {"valid": False, "error": f"Oura API returned HTTP status {resp.status_code}."}
             except httpx.RequestError as e:
-                return {"valid": False, "error": f"Network error connecting to Oura API: {str(e)}"}
+                logger.warning(f"Network error validating Oura token: {type(e).__name__}")
+                return {"valid": False, "error": "Network error connecting to the Oura API. Please try again."}
 
     async def get_personal_info(self, token_override: Optional[str] = None) -> Dict[str, Any]:
         """Fetch user profile metadata."""
@@ -57,10 +58,28 @@ class OuraClient:
                 resp.raise_for_status()
                 return resp.json()
             except Exception as e:
-                logger.warning(f"Could not fetch ring_configuration: {e}")
+                logger.warning(f"Could not fetch ring_configuration: {type(e).__name__}")
                 return {"data": []}
 
-    async def get_ring_battery(self, token_override: Optional[str] = None, days_back: int = 365, start_date_override: Optional[str] = None) -> Dict[str, Any]:
+    @staticmethod
+    def _resolve_start(now: datetime, setup_at: str, days_back: Optional[int], start_date_override: Optional[str]) -> datetime:
+        """Earliest datetime to fetch: explicit override, else the later of the
+        ring's setup date and ``now - days_back`` (None = full history)."""
+        if start_date_override:
+            return datetime.strptime(start_date_override, "%Y-%m-%d")
+        setup_dt = None
+        if setup_at:
+            try:
+                setup_dt = datetime.fromisoformat(setup_at.replace("Z", "+00:00")).replace(tzinfo=None)
+            except ValueError:
+                setup_dt = None
+        window_dt = now - timedelta(days=days_back) if days_back else None
+        candidates = [d for d in (setup_dt, window_dt) if d is not None]
+        if not candidates:
+            return now - timedelta(days=365)
+        return max(candidates)
+
+    async def get_ring_battery(self, token_override: Optional[str] = None, days_back: Optional[int] = None, start_date_override: Optional[str] = None) -> Dict[str, Any]:
         """Fetch ring battery status and full historical telemetry from Oura API v2 endpoints."""
         token = token_override or self.pat_token
         headers = self._get_headers(token)
@@ -76,19 +95,6 @@ class OuraClient:
         setup_at = latest_config.get("set_up_at", "")
 
         now = datetime.utcnow()
-
-        if start_date_override:
-            start_str = start_date_override
-        elif setup_at:
-            try:
-                dt_setup = datetime.fromisoformat(setup_at.replace("Z", "+00:00"))
-                start_str = dt_setup.strftime("%Y-%m-%d")
-            except Exception:
-                start_str = (now - timedelta(days=days_back)).strftime("%Y-%m-%d")
-        else:
-            start_str = (now - timedelta(days=days_back)).strftime("%Y-%m-%d")
-
-        end_str = (now + timedelta(days=1)).strftime("%Y-%m-%d")
 
         candidate_urls = [
             f"{BASE_URL}/ring_battery_level",
@@ -142,7 +148,7 @@ class OuraClient:
             "or2": "Oura Ring Gen2",
             "or1": "Oura Ring Gen1"
         }
-        gen_model = hw_gen_map.get(raw_hw, f"Oura Ring {raw_hw.upper()}" if raw_hw else "Oura Ring 5")
+        gen_model = hw_gen_map.get(raw_hw, f"Oura Ring {raw_hw.upper()}" if raw_hw else "Oura Ring")
 
         details = [d for d in [color, f"Size {size}" if size else ""] if d and d.lower() != "none"]
         if details:
@@ -154,16 +160,7 @@ class OuraClient:
         if working_url:
             current_end = now + timedelta(days=1)
             
-            if start_date_override:
-                final_start = datetime.strptime(start_date_override, "%Y-%m-%d")
-            elif setup_at:
-                try:
-                    final_start = datetime.fromisoformat(setup_at.replace("Z", "+00:00"))
-                except Exception:
-                    final_start = now - timedelta(days=days_back)
-            else:
-                final_start = now - timedelta(days=days_back)
-                
+            final_start = self._resolve_start(now, setup_at, days_back, start_date_override)
             # Strip tzinfo for easy comparison
             final_start = final_start.replace(tzinfo=None)
 
@@ -227,23 +224,16 @@ class OuraClient:
                         
                     current_end = current_start
 
-        if parsed_items:
-            # Sort items chronologically so items[-1] is the newest
-            parsed_items.sort(key=lambda x: str(x.get("timestamp", "")))
-            return {"data": parsed_items}
-
-        default_lvl = latest_config.get("battery_level")
-        if not default_lvl or default_lvl == 0:
-            default_lvl = 85
-
+        parsed_items.sort(key=lambda x: str(x.get("timestamp", "")))
+        # Never fabricate readings: if the API returned nothing, return no data
+        # and let callers use the metadata block.
         return {
-            "data": [{
-                "battery_level": default_lvl,
-                "battery_status": latest_config.get("battery_status", "normal"),
-                "firmware_version": latest_config.get("firmware_version", "2.1.3"),
-                "hardware_type": formatted_hw,
-                "color": color.lower() if color else "stealth",
+            "data": parsed_items,
+            "meta": {
+                # Only report hardware when ring_configuration actually answered,
+                # so a failed call never overwrites known metadata.
+                "hardware_type": formatted_hw if latest_config else None,
+                "firmware_version": latest_config.get("firmware_version"),
                 "set_up_at": setup_at,
-                "timestamp": now.isoformat()
-            }]
+            },
         }
