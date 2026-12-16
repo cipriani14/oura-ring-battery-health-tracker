@@ -16,7 +16,7 @@ services:
       - AUTH_PASSWORD=${AUTH_PASSWORD:-}
       # Optional: token-encryption key. If empty, a random key is generated in /data.
       - SECRET_KEY=${SECRET_KEY:-}
-      # "Connect with Oura" (OAuth2). Register the app at https://cloud.ouraring.com/oauth/applications
+      # "Connect with Oura" (OAuth2). Register the app at https://developer.ouraring.com/applications
       - OURA_CLIENT_ID=${OURA_CLIENT_ID:-}
       - OURA_CLIENT_SECRET=${OURA_CLIENT_SECRET:-}
       - OURA_REDIRECT_URI=${OURA_REDIRECT_URI:-}

@@ -57,7 +57,7 @@ A specialized, lightweight web application built to monitor, analyze, and diagno
    ```env
    OURA_CLIENT_ID=your_client_id
    OURA_CLIENT_SECRET=your_client_secret
-   OURA_REDIRECT_URI=http://192.168.1.10:8899/oauth/callback
+   OURA_REDIRECT_URI=http://localhost:8899/oauth/callback
    AUTH_PASSWORD=choose-a-long-password
    ```
 
@@ -117,19 +117,25 @@ A specialized, lightweight web application built to monitor, analyze, and diagno
 
 Oura has **deprecated Personal Access Tokens**: new ones can no longer be created. Rings now connect through Oura's standard OAuth2 login ("Connect with Oura"). It's a one-time setup:
 
-1. Log in at [cloud.ouraring.com/oauth/applications](https://cloud.ouraring.com/oauth/applications) and create a new application (any name, e.g. `Battery Tracker`).
-2. Add a **redirect URI** pointing at your tracker, for example `http://192.168.1.10:8899/oauth/callback` (your server's address and port, followed by `/oauth/callback`).
-3. Copy the **client ID** and **client secret** into `.env`, along with the same redirect URI:
+1. Log in at [developer.ouraring.com/applications](https://developer.ouraring.com/applications) and create a new application (any name, e.g. `Battery Tracker`).
+2. **Redirect URI:** Oura only allows `http://` addresses for `localhost`, so enter:
+   ```
+   http://localhost:8899/oauth/callback
+   ```
+   This works even though the tracker runs on another machine (see step 4). If the tracker is behind HTTPS (a reverse proxy), use that address instead, e.g. `https://oura.example.com/oauth/callback`, and connecting completes automatically.
+3. **Scopes:** tick only what the tracker needs, which is **Ring Configuration**. If syncing later fails with *401/403* in the logs, also tick **Personal** and **Daily**, then reconnect.
+4. Copy the **client ID** and **client secret** into `.env`, with the same redirect URI:
    ```env
    OURA_CLIENT_ID=your_client_id
    OURA_CLIENT_SECRET=your_client_secret
-   OURA_REDIRECT_URI=http://192.168.1.10:8899/oauth/callback
+   OURA_REDIRECT_URI=http://localhost:8899/oauth/callback
    ```
-4. Restart (`docker compose up -d`), click **+ Add Ring → Connect with Oura**, and approve access on Oura's page. You're sent back to the dashboard and the ring's history syncs automatically.
+5. Restart (`docker compose up -d --build`) and click **+ Add Ring → Connect with Oura**:
+   - Oura opens in a **new tab**. Log in as the ring's owner and approve.
+   - That tab then tries to open `localhost:8899/…` and shows an error like *"This site can't be reached"*. **That's expected.**
+   - Copy the full address from that tab (it contains `code=`), paste it into the **Finish Connecting** box on the dashboard, and click **Finish Connecting**. Do it within a few minutes.
 
-Each family member's ring connects the same way: click **Connect with Oura** while logged in to *their* Oura account (a private browser window helps).
-
-**If Oura won't accept your local redirect address** (for example, if it requires HTTPS), the app still works: after approving on Oura's page, your browser lands on a page that fails to load. Copy that page's full address (it contains `code=`), then go back to **+ Add Ring → "Oura's page didn't send you back?"** and paste it within 15 minutes.
+Each family member's ring connects the same way, while logged in to *their* Oura account. A private browser window makes switching accounts easier.
 
 Access tokens renew automatically. If Oura ever revokes access, the dashboard shows a **Reconnect with Oura** banner.
 
@@ -143,8 +149,8 @@ Access tokens renew automatically. If Oura ever revokes access, the dashboard sh
 | :--- | :--- | :--- |
 | `OURA_CLIENT_ID` | *(None)* | Client ID of your Oura OAuth application. Enables **Connect with Oura**. |
 | `OURA_CLIENT_SECRET` | *(None)* | Client secret of your Oura OAuth application |
-| `OURA_REDIRECT_URI` | *(derived from request)* | Must exactly match a redirect URI registered with Oura, e.g. `http://192.168.1.10:8899/oauth/callback` |
-| `OURA_OAUTH_SCOPES` | `personal` | Space-separated OAuth scopes to request |
+| `OURA_REDIRECT_URI` | *(derived from request)* | Must exactly match a redirect URI registered with Oura, e.g. `http://localhost:8899/oauth/callback` |
+| `OURA_OAUTH_SCOPES` | *(blank)* | Space-separated OAuth scopes to request. Blank uses the scopes enabled on your app in Oura's portal. |
 | `OURA_PAT` | *(None)* | Legacy: a Personal Access Token used to create the first ring on startup |
 | `AUTH_PASSWORD` | *(None)* | Enables a login (HTTP Basic auth) for the dashboard and API. **Set this whenever the app is reachable from other devices.** |
 | `AUTH_USERNAME` | `admin` | Username for the login |

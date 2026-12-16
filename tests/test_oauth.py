@@ -219,3 +219,29 @@ def test_token_request_format(monkeypatch):
     with pytest.raises(oura_oauth.OAuthError) as err:
         asyncio.run(oura_oauth.exchange_code(cfg, "EXPIRED", pending))
     assert err.value.reauth is True
+
+
+def test_transient_exchange_failure_can_be_retried(oauth_client, monkeypatch):
+    attempts = []
+
+    async def flaky(cfg, code, pending):
+        attempts.append(code)
+        if len(attempts) == 1:
+            raise oura_oauth.OAuthError("Could not reach Oura.")
+        return oura_oauth.TokenSet("ACCESS-1", "REFRESH-1", datetime.utcnow() + timedelta(days=1))
+
+    monkeypatch.setattr(oura_oauth, "exchange_code", flaky)
+    _, q = _start(oauth_client)
+    pasted = f"http://localhost:8899/oauth/callback?code=GOODCODE&state={q['state']}"
+    assert oauth_client.post("/api/oauth/complete", json={"redirect_url": pasted}).status_code == 400
+    assert oauth_client.post("/api/oauth/complete", json={"redirect_url": pasted}).status_code == 200
+    # A rejected code is not retryable.
+    _, q = _start(oauth_client)
+    bad = f"http://localhost:8899/oauth/callback?code=BADCODE&state={q['state']}"
+    monkeypatch.setattr(oura_oauth, "exchange_code", oauth_client_exchange_reject)
+    assert oauth_client.post("/api/oauth/complete", json={"redirect_url": bad}).status_code == 400
+    assert q["state"] not in oura_oauth.pending_store._items
+
+
+async def oauth_client_exchange_reject(cfg, code, pending):
+    raise oura_oauth.OAuthError("rejected", reauth=True)

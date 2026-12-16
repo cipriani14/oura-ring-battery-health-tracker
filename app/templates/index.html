@@ -143,6 +143,8 @@
         .oauth-hint { font-size: 0.72rem; color: var(--text-secondary); line-height: 1.45; margin-top: 0.5rem; }
         .oauth-hint code, .oauth-box code { background: var(--bg-input); padding: 0.05rem 0.3rem; border-radius: 0.25rem; font-size: 0.7rem; white-space: nowrap; }
         #oauth-redirect-uri { white-space: normal; word-break: break-all; }
+        .oauth-steps { font-size: 0.78rem; color: var(--text-secondary); line-height: 1.5; padding-left: 1.2rem; display: flex; flex-direction: column; gap: 0.4rem; }
+        .oauth-steps code { background: var(--bg-input); padding: 0.05rem 0.3rem; border-radius: 0.25rem; font-size: 0.72rem; word-break: break-all; }
         .oauth-details summary { cursor: pointer; font-size: 0.75rem; color: var(--text-muted); margin-top: 0.5rem; }
         .oauth-details summary:hover { color: var(--text-secondary); }
         .comparison-row:hover td { background: rgba(255, 255, 255, 0.03); }
@@ -586,23 +588,16 @@
             <!-- OAuth (recommended) -->
             <div id="oauth-section" class="oauth-box hidden">
                 <button id="oauth-connect-btn" data-action="startOAuthNew" class="btn btn-primary" style="width: 100%; justify-content: center; padding: 0.7rem;">🔗 Connect with Oura</button>
-                <p class="oauth-hint">You'll approve access on Oura's site, then return here automatically.</p>
-                <details class="oauth-details">
-                    <summary>Oura's page didn't send you back?</summary>
-                    <p class="oauth-hint">Copy the full address from the browser tab Oura sent you to (it contains <code>code=</code>) and paste it here.</p>
-                    <div style="display: flex; gap: 0.5rem; margin-top: 0.35rem;">
-                        <input type="text" id="oauth-paste-input" autocomplete="off" spellcheck="false" placeholder="http://…/oauth/callback?code=…&amp;state=…" class="input-field">
-                        <button id="oauth-paste-btn" data-action="completeOAuthManually" class="btn btn-secondary">Finish</button>
-                    </div>
-                </details>
+                <p class="oauth-hint" id="oauth-mode-hint">You'll approve access on Oura's site, then return here automatically.</p>
+                <p class="oauth-hint"><a href="#" data-action="openPasteModal" style="color: var(--text-muted); text-decoration: underline;">Finish a connection you already started</a></p>
             </div>
 
             <!-- Shown when OAuth isn't configured -->
             <div id="oauth-setup-hint" class="oauth-box hidden">
                 <p class="oauth-hint" style="margin-top: 0;">
                     <strong>Oura no longer issues new Personal Access Tokens.</strong> To connect new rings, register this app at
-                    <a href="https://cloud.ouraring.com/oauth/applications" target="_blank" rel="noopener noreferrer" style="color: var(--teal-400); text-decoration: underline;">cloud.ouraring.com/oauth/applications</a>
-                    with the redirect URI <code id="oauth-redirect-uri">…</code>, then set <code>OURA_CLIENT_ID</code> and <code>OURA_CLIENT_SECRET</code> in <code>.env</code> and restart. See the README for details.
+                    <a href="https://developer.ouraring.com/applications" target="_blank" rel="noopener noreferrer" style="color: var(--teal-400); text-decoration: underline;">developer.ouraring.com/applications</a>
+                    with a redirect URI such as <code id="oauth-redirect-uri">…</code> (Oura only accepts <code>http://</code> for <code>localhost</code>), then set <code>OURA_CLIENT_ID</code> and <code>OURA_CLIENT_SECRET</code> in <code>.env</code> and restart. See the README for details.
                 </p>
             </div>
 
@@ -619,6 +614,29 @@
 
             <div style="display: flex; justify-content: flex-end; gap: 0.75rem;">
                 <button data-action="closeAddRingModal" class="btn btn-secondary">Cancel</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Finish Oura connection (copy-paste flow) -->
+    <div id="oauthPasteModal" class="modal-backdrop hidden">
+        <div class="modal-content">
+            <div style="display: flex; align-items: center; justify-content: space-between;">
+                <h3 style="font-size: 1rem; font-weight: 700; color: #fff;">🔗 Finish Connecting to Oura</h3>
+                <button data-action="closePasteModal" class="btn-icon">
+                    <svg class="icon-inline" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+                </button>
+            </div>
+            <ol class="oauth-steps">
+                <li>In the Oura tab, log in (as the ring's owner) and approve access.</li>
+                <li>Oura then sends that tab to <code id="paste-redirect-uri">…/oauth/callback</code>. It will show an error such as <em>"This site can't be reached"</em>. That's expected.</li>
+                <li>Copy the <strong>full address</strong> from that tab's address bar (it contains <code>code=</code>) and paste it below within a few minutes.</li>
+            </ol>
+            <div id="paste-error" class="modal-error-alert hidden"><span id="paste-error-text"></span></div>
+            <input type="text" id="oauth-paste-input" autocomplete="off" spellcheck="false" placeholder="http://localhost:8899/oauth/callback?code=…&amp;state=…" class="input-field">
+            <div style="display: flex; justify-content: flex-end; gap: 0.75rem;">
+                <button data-action="closePasteModal" class="btn btn-secondary">Cancel</button>
+                <button id="oauth-paste-btn" data-action="completeOAuthManually" class="btn btn-primary">Finish Connecting</button>
             </div>
         </div>
     </div>

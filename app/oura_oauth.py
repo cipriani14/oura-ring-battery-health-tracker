@@ -4,10 +4,13 @@ Oura deprecated Personal Access Tokens; new users must authorize the app via
 OAuth2. Docs: https://cloud.ouraring.com/docs/authentication
 
 Configuration (environment):
-  OURA_CLIENT_ID / OURA_CLIENT_SECRET  from https://cloud.ouraring.com/oauth/applications
-  OURA_REDIRECT_URI                   must exactly match a redirect URI registered there,
-                                      e.g. http://192.168.1.10:8899/oauth/callback
-  OURA_OAUTH_SCOPES                   space-separated scopes (default: "personal")
+  OURA_CLIENT_ID / OURA_CLIENT_SECRET  from https://developer.ouraring.com/applications
+  OURA_REDIRECT_URI                   must exactly match a redirect URI registered there.
+                                      Oura only allows http:// for localhost, so use
+                                      http://localhost:8899/oauth/callback (copy-paste finish)
+                                      or an HTTPS address that reaches this app (automatic).
+  OURA_OAUTH_SCOPES                   optional space-separated scopes; blank uses the scopes
+                                      enabled on the app in Oura's developer portal
 """
 import base64
 import hashlib
@@ -61,7 +64,8 @@ def load_config() -> OAuthConfig:
         client_id=os.getenv("OURA_CLIENT_ID", "").strip(),
         client_secret=os.getenv("OURA_CLIENT_SECRET", "").strip(),
         redirect_uri=os.getenv("OURA_REDIRECT_URI", "").strip(),
-        scopes=" ".join(os.getenv("OURA_OAUTH_SCOPES", "personal").split()),
+        # Blank = Oura grants the scopes enabled for the app in its developer portal.
+        scopes=" ".join(os.getenv("OURA_OAUTH_SCOPES", "").split()),
     )
 
 
@@ -101,6 +105,10 @@ class PendingStore:
         if not state:
             return None
         return self._items.pop(state, None)
+
+    def restore(self, state: str, pending: PendingAuth) -> None:
+        """Puts an authorization back after a transient failure so it can be retried."""
+        self._items[state] = pending
 
     def clear(self) -> None:
         self._items.clear()

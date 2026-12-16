@@ -706,9 +706,37 @@
         $("oauth-redirect-uri").textContent = oauthConfig.redirect_uri || "";
         // Without OAuth, the token form is the only option, so show it expanded.
         $("pat-details").open = !oauthConfig.enabled;
+        $("oauth-mode-hint").textContent = isPasteMode()
+            ? "Oura opens in a new tab. After approving, you'll copy one address back here."
+            : "You'll approve access on Oura's site, then return here automatically.";
     }
 
+    /** True when Oura will redirect somewhere this browser can't load (e.g. localhost
+     *  while the dashboard is opened via the server's LAN address), so the user
+     *  finishes by pasting the redirect URL. */
+    function isPasteMode() {
+        try {
+            const target = new URL(oauthConfig.redirect_uri);
+            return target.host !== window.location.host;
+        } catch (_) {
+            return false;
+        }
+    }
+
+    function openPasteModal() {
+        $("paste-redirect-uri").textContent = oauthConfig.redirect_uri || "…/oauth/callback";
+        $("paste-error").classList.add("hidden");
+        closeAddRingModal();
+        closeSettingsModal();
+        openModal("oauthPasteModal");
+        $("oauth-paste-input").focus();
+    }
+    function closePasteModal() { $("oauthPasteModal").classList.add("hidden"); }
+
     async function beginOAuth(body, button) {
+        const paste = isPasteMode();
+        // Open the tab synchronously (inside the click) so popup blockers allow it.
+        const tab = paste ? window.open("", "_blank") : null;
         if (button) { button.disabled = true; button.dataset.label = button.textContent; button.textContent = "Opening Oura..."; }
         try {
             const data = await apiFetch("/api/oauth/start", {
@@ -718,15 +746,25 @@
             });
             const url = String(data.authorize_url || "");
             if (!url.startsWith("https://cloud.ouraring.com/")) throw new Error("Unexpected authorization URL.");
-            window.location.assign(url);
+            if (paste && tab) {
+                tab.opener = null;
+                tab.location.href = url;
+                $("oauth-paste-input").value = "";
+                openPasteModal();
+            } else {
+                // Same-tab navigation. In paste mode with a blocked popup, the user
+                // comes back and uses "Finish a connection you already started".
+                window.location.assign(url);
+            }
         } catch (e) {
-            if (button) { button.disabled = false; button.textContent = button.dataset.label; }
+            if (tab) tab.close();
             showToast(e.message, "error");
-            const errorBox = $("modal-error");
             if (!$("addRingModal").classList.contains("hidden")) {
                 $("modal-error-text").textContent = e.message;
-                errorBox.classList.remove("hidden");
+                $("modal-error").classList.remove("hidden");
             }
+        } finally {
+            if (button) { button.disabled = false; button.textContent = button.dataset.label || button.textContent; }
         }
     }
 
@@ -748,17 +786,21 @@
         beginOAuth({ label: ring.label, emoji: ring.emoji, color_tag: ring.color_tag, ring_id: ring.id }, $("settings-oauth-btn"));
     }
 
+    function showPasteError(msg) {
+        $("paste-error-text").textContent = msg;
+        $("paste-error").classList.remove("hidden");
+    }
+
     async function completeOAuthManually() {
         const input = $("oauth-paste-input");
         const btn = $("oauth-paste-btn");
         const value = input.value.trim();
         if (!value.includes("code=") && !value.includes("error=")) {
-            $("modal-error-text").textContent = "Paste the full address Oura sent you to. It should contain \"code=\".";
-            $("modal-error").classList.remove("hidden");
+            showPasteError("Paste the full address from the Oura tab. It should contain \"code=\".");
             return;
         }
         btn.disabled = true;
-        btn.textContent = "Connecting...";
+        btn.textContent = "Connecting & syncing...";
         try {
             const data = await apiFetch("/api/oauth/complete", {
                 method: "POST",
@@ -766,16 +808,15 @@
                 body: JSON.stringify({ redirect_url: value }),
             });
             input.value = "";
-            closeAddRingModal();
+            closePasteModal();
             showToast(data.message || "Connected with Oura!");
             await fetchRings();
             if (data.ring && data.ring.id) selectRing(data.ring.id);
         } catch (e) {
-            $("modal-error-text").textContent = e.message;
-            $("modal-error").classList.remove("hidden");
+            showPasteError(e.message);
         } finally {
             btn.disabled = false;
-            btn.textContent = "Finish";
+            btn.textContent = "Finish Connecting";
         }
     }
 
@@ -804,6 +845,7 @@
         refreshBatteryData, saveNewRing, saveRingSettings, selectColorTag, selectEditEmoji,
         selectNewEmoji, switchSettingsTab, toggleDrainTooltip, triggerBackfill,
         startOAuthNew, startOAuthReconnect, startOAuthForSettingsRing, completeOAuthManually,
+        openPasteModal, closePasteModal,
     };
     const CHANGE_ACTIONS = { loadSettingsForSelectedRing, onDrainDaysChange, onHistoryDaysChange, onRingSelectionChange };
 
@@ -839,7 +881,10 @@
         if (e.key === "Escape") {
             closeAddRingModal();
             closeSettingsModal();
+            closePasteModal();
             $("drain-tooltip-popover").classList.add("hidden");
+        } else if (e.key === "Enter" && e.target.id === "oauth-paste-input") {
+            completeOAuthManually();
         } else if (e.key === "Enter" && !$("addRingModal").classList.contains("hidden") && e.target.tagName === "INPUT") {
             if (e.target.id === "pat-input") saveNewRing();
             else if (e.target.id === "oauth-paste-input") completeOAuthManually();

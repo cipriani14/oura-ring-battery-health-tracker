@@ -760,7 +760,12 @@ async def _finish_oauth(code: Optional[str], state: Optional[str], error: Option
         raise oura_oauth.OAuthError("Oura did not return an authorization code.")
 
     cfg = oura_oauth.load_config()
-    tokens = await oura_oauth.exchange_code(cfg, code, pending)
+    try:
+        tokens = await oura_oauth.exchange_code(cfg, code, pending)
+    except oura_oauth.OAuthError as e:
+        if not e.reauth:  # network blip / 5xx: let the user simply retry
+            oura_oauth.pending_store.restore(state, pending)
+        raise
 
     if pending.ring_id is not None:
         ring = _get_ring(db, pending.ring_id)
