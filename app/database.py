@@ -14,9 +14,15 @@ if DATABASE_URL.startswith("sqlite:///"):
     if db_dir and not os.path.exists(db_dir):
         os.makedirs(db_dir, exist_ok=True)
 
-engine = create_engine(
-    DATABASE_URL, connect_args={"check_same_thread": False} if "sqlite" in DATABASE_URL else {}
-)
+_engine_options = {}
+if "sqlite" in DATABASE_URL:
+    _engine_options["connect_args"] = {"check_same_thread": False}
+    if ":memory:" not in DATABASE_URL:
+        # Endpoints query from the event loop, so waiting for a free pooled connection would block
+        # the very requests that have to finish to release one. SQLite connections are cheap: never wait.
+        _engine_options["max_overflow"] = -1
+
+engine = create_engine(DATABASE_URL, **_engine_options)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()
 

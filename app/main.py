@@ -1,3 +1,4 @@
+import hashlib
 import os
 import re
 import asyncio
@@ -19,7 +20,7 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from app import web_security
+from app import demo, web_security
 from app.analytics import NOMINAL_DRAIN_RATE, build_csv, compute_discharge_rate, drain_status, health_rating
 from app.database import init_db, get_db, BatteryLog, ChargeEvent, RingDevice, SessionLocal
 from app.oura_client import OuraClient
@@ -122,6 +123,19 @@ templates = Jinja2Templates(directory=os.path.join(BASE_DIR, "templates"))
 static_dir = os.path.join(BASE_DIR, "static")
 if os.path.exists(static_dir):
     app.mount("/static", StaticFiles(directory=static_dir), name="static")
+
+
+
+def _asset_version() -> str:
+    """Short content hash, so browsers fetch new CSS/JS right after an upgrade."""
+    digest = hashlib.sha256()
+    for name in ("style.css", "ring.js", "charts.js", "app.js"):
+        with open(os.path.join(static_dir, name), "rb") as f:
+            digest.update(f.read())
+    return digest.hexdigest()[:10]
+
+
+ASSET_VERSION = _asset_version()
 
 oura_client = OuraClient()
 
@@ -483,7 +497,7 @@ async def background_battery_poller():
 
 @app.get("/", response_class=HTMLResponse)
 async def dashboard_view(request: Request):
-    return templates.TemplateResponse(request=request, name="index.html", context={"app_version": APP_VERSION})
+    return templates.TemplateResponse(request=request, name="index.html", context={"app_version": APP_VERSION, "asset_version": ASSET_VERSION})
 
 
 @app.get("/healthz", include_in_schema=False)
@@ -828,6 +842,26 @@ async def oauth_complete(payload: OAuthComplete, db: Session = Depends(get_db)):
     return {"message": f"Connected '{ring.label}' with Oura.", "ring": {"id": ring.id, "label": ring.label}}
 
 
+def _load_logs(db: Session, ring: Optional[RingDevice], start: datetime, end: datetime) -> list:
+    """Battery samples in [start, end), oldest first. Falls back to the demo ring when there is no ring."""
+    if not ring:
+        logs, _ = demo.history(datetime.utcnow())
+        return [log for log in logs if start <= log.timestamp < end]
+    return db.query(BatteryLog).filter(
+        BatteryLog.ring_id == ring.id,
+        BatteryLog.timestamp >= start,
+        BatteryLog.timestamp < end,
+        BatteryLog.battery_level > 0
+    ).order_by(BatteryLog.timestamp.asc()).all()
+
+
+def _load_charges(db: Session, ring: Optional[RingDevice]) -> list:
+    """Charge events, oldest first."""
+    if not ring:
+        return demo.history(datetime.utcnow())[1]
+    return db.query(ChargeEvent).filter(ChargeEvent.ring_id == ring.id).order_by(ChargeEvent.start_time.asc()).all()
+
+
 def _recent_discharge_rate(db: Session, ring_id: int) -> Optional[float]:
     """Measured drain over the last 72h, falling back to the last 30 days."""
     now = datetime.utcnow()
@@ -858,35 +892,48 @@ def _charge_interval_stats(events):
     return avg_interval, avg_duration
 
 
+def _demo_metrics() -> dict:
+    now = datetime.utcnow()
+    logs, events = demo.history(now)
+    latest = logs[-1]
+    recent = [log for log in logs if log.timestamp >= now - timedelta(hours=72)]
+    rate = compute_discharge_rate(recent, min_hours=6.0) or NOMINAL_DRAIN_RATE
+    est_days = round(latest.battery_level / rate, 1)
+    avg_interval, avg_duration = _charge_interval_stats(events)
+    return {
+        "ring_id": None,
+        "label": demo.LABEL,
+        "emoji": "💍",
+        "color_tag": "teal",
+        "purchase_date": logs[0].timestamp.strftime("%Y-%m-%d"),
+        "target_days": 7.0,
+        "battery_level": latest.battery_level,
+        "battery_status": latest.battery_status,
+        "is_charging": latest.is_charging,
+        "discharge_rate_per_day": rate,
+        "is_calculated": True,
+        "est_hours_remaining": int(est_days * 24),
+        "est_days_remaining": est_days,
+        "avg_charge_interval_days": avg_interval,
+        "avg_charge_duration_minutes": avg_duration,
+        "battery_health_rating": health_rating(rate),
+        "firmware_version": demo.FIRMWARE,
+        "hardware_type": demo.HARDWARE,
+        "last_synced": _iso(latest.timestamp),
+        "activation_date": logs[0].timestamp.strftime("%b %d, %Y"),
+        "auth_type": None,
+        "needs_reauth": False,
+        "is_mock": True,
+    }
+
+
 @app.get("/api/battery/metrics")
 async def get_battery_metrics(ring_id: Optional[int] = Query(None), db: Session = Depends(get_db)):
     """Provides status, calculated discharge rate (%/day), remaining runtime, and health index for selected ring."""
     ring = _get_ring(db, ring_id)
 
     if not ring:
-        return {
-            "ring_id": None,
-            "label": "Simulated Ring",
-            "emoji": "💍",
-            "color_tag": "teal",
-            "battery_level": 78,
-            "battery_status": "normal",
-            "is_charging": False,
-            "discharge_rate_per_day": NOMINAL_DRAIN_RATE,
-            "is_calculated": False,
-            "est_hours_remaining": 131,
-            "est_days_remaining": 5.5,
-            "avg_charge_interval_days": 7.0,
-            "avg_charge_duration_minutes": 80,
-            "battery_health_rating": "Excellent",
-            "firmware_version": "2.1.3",
-            "hardware_type": "Oura Ring 4 (Demo)",
-            "last_synced": datetime.utcnow().isoformat() + "Z",
-            "activation_date": "",
-            "purchase_date": "",
-            "target_days": 7.0,
-            "is_mock": True
-        }
+        return _demo_metrics()
 
     # Newly added ring with little data: try one sync, but never more than every 10 minutes.
     log_count = db.query(BatteryLog).filter(BatteryLog.ring_id == ring.id).count()
@@ -912,7 +959,7 @@ async def get_battery_metrics(ring_id: Optional[int] = Query(None), db: Session 
         else:
             activation_date = ring.purchase_date
 
-    events = db.query(ChargeEvent).filter(ChargeEvent.ring_id == ring.id).order_by(ChargeEvent.start_time.asc()).all()
+    events = _load_charges(db, ring)
     avg_interval, avg_duration = _charge_interval_stats(events)
     if avg_interval is None and measured is not None:
         avg_interval = round(100.0 / discharge_rate, 1)
@@ -956,29 +1003,9 @@ async def get_battery_history(
     start, end = _resolve_range(days, start_date, end_date)
     span_days = max(1, (end - start).days)
 
-    if not ring:
-        now = datetime.utcnow()
-        series = []
-        for i in range(span_days * 2, -1, -1):
-            ts = now - timedelta(hours=i * 12)
-            lvl = 88 + (i * 12 * 0.6) % 85
-            if lvl > 100:
-                lvl = 15 + (lvl % 85)
-            series.append({
-                "timestamp": ts.isoformat() + "Z",
-                "battery_level": min(100, max(12, int(lvl))),
-                "battery_status": "normal"
-            })
-        return {"history": series, "is_mock": True}
+    logs = _load_logs(db, ring, start, end)
 
-    logs = db.query(BatteryLog).filter(
-        BatteryLog.ring_id == ring.id,
-        BatteryLog.timestamp >= start,
-        BatteryLog.timestamp < end,
-        BatteryLog.battery_level > 0
-    ).order_by(BatteryLog.timestamp.asc()).all()
-
-    # Downsample so Chart.js stays responsive on long ranges.
+    # Downsample so the chart stays responsive on long ranges.
     if span_days > 7 and len(logs) > 100:
         # Keep each day's min and max (in chronological order) to preserve the sawtooth shape.
         daily_logs = defaultdict(list)
@@ -1009,7 +1036,7 @@ async def get_battery_history(
             }
             for log in logs
         ],
-        "is_mock": False
+        "is_mock": ring is None
     }
 
 
@@ -1027,30 +1054,9 @@ async def get_drain_rate_history(
     start_day = start.date()
     end_day = (end - timedelta(microseconds=1)).date()
 
-    if not ring:
-        daily_series = []
-        total = (end_day - start_day).days + 1
-        for i in range(total):
-            day = start_day + timedelta(days=i)
-            rate = round(max(9.0, min(32.0, 14.0 + ((i + 1) * 0.35) % 3.2 - 1.2)), 1)
-            daily_series.append({
-                "date": day.isoformat(),
-                "display_date": day.strftime("%b %d"),
-                "drain_rate_per_day": rate,
-                "est_days_runtime": round(100.0 / rate, 1),
-                "status": drain_status(rate)
-            })
-        return {"daily_drain": daily_series, "is_mock": True}
-
-    logs = db.query(BatteryLog).filter(
-        BatteryLog.ring_id == ring.id,
-        BatteryLog.timestamp >= datetime.combine(start_day, datetime.min.time()),
-        BatteryLog.timestamp < end,
-        BatteryLog.battery_level > 0
-    ).order_by(BatteryLog.timestamp.asc()).all()
-
+    logs = _load_logs(db, ring, datetime.combine(start_day, datetime.min.time()), end)
     if not logs:
-        return {"daily_drain": [], "is_mock": False}
+        return {"daily_drain": [], "is_mock": ring is None}
 
     logs_by_date = defaultdict(list)
     for log in logs:
@@ -1071,42 +1077,14 @@ async def get_drain_rate_history(
         })
         day += timedelta(days=1)
 
-    return {"daily_drain": daily_series, "is_mock": False}
+    return {"daily_drain": daily_series, "is_mock": ring is None}
 
 
 @app.get("/api/battery/charges")
 async def get_charge_events(ring_id: Optional[int] = Query(None), db: Session = Depends(get_db)):
     ring = _get_ring(db, ring_id)
 
-    if not ring:
-        now = datetime.utcnow()
-        return {
-            "charges": [
-                {
-                    "id": 1,
-                    "start_time": _iso(now - timedelta(days=2)),
-                    "end_time": _iso(now - timedelta(days=2) + timedelta(minutes=72)),
-                    "start_level": 15,
-                    "end_level": 98,
-                    "duration_minutes": 72,
-                    "charge_speed_pct_per_hr": 69.2
-                },
-                {
-                    "id": 2,
-                    "start_time": _iso(now - timedelta(days=9)),
-                    "end_time": _iso(now - timedelta(days=9) + timedelta(minutes=90)),
-                    "start_level": 12,
-                    "end_level": 100,
-                    "duration_minutes": 90,
-                    "charge_speed_pct_per_hr": 58.7
-                }
-            ],
-            "avg_charge_interval_days": 7.0,
-            "avg_charge_duration_minutes": 81,
-            "is_mock": True
-        }
-
-    events = db.query(ChargeEvent).filter(ChargeEvent.ring_id == ring.id).order_by(ChargeEvent.start_time.asc()).all()
+    events = _load_charges(db, ring)
     formatted = []
     for ev in events:
         speed = 0.0
@@ -1128,7 +1106,7 @@ async def get_charge_events(ring_id: Optional[int] = Query(None), db: Session = 
         "charges": formatted,
         "avg_charge_interval_days": avg_interval_days,
         "avg_charge_duration_minutes": avg_duration_mins,
-        "is_mock": False
+        "is_mock": ring is None
     }
 
 

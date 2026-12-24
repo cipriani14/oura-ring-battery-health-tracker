@@ -1,753 +1,235 @@
+{%- set emojis = ["💍", "⚡", "👑", "🌸", "🖤", "🐺", "🦁", "💎", "🚀"] -%}
+{%- set tints = [("teal", "Teal"), ("emerald", "Emerald"), ("rose", "Rose gold"), ("amber", "Amber"), ("purple", "Purple"), ("stealth", "Stealth")] -%}
+{%- macro icon(name) -%}<svg class="icon" aria-hidden="true"><use href="#i-{{ name }}"></use></svg>{%- endmacro -%}
+{%- macro emoji_picker(id) %}
+<fieldset class="field">
+    <legend>Icon</legend>
+    <div class="picks" id="{{ id }}">
+        {%- for e in emojis %}
+        <label class="pick"><input type="radio" name="{{ id }}" value="{{ e }}"{% if loop.first %} checked{% endif %}><span>{{ e }}</span></label>
+        {%- endfor %}
+    </div>
+</fieldset>
+{%- endmacro -%}
+{%- macro pace_key() -%}
+<ul class="key" aria-label="What the colors mean">
+    <li><i data-pace="over"></i>Beats your target</li>
+    <li><i data-pace="on"></i>On target</li>
+    <li><i data-pace="under"></i>A bit under</li>
+    <li><i data-pace="short"></i>Well under</li>
+</ul>
+{%- endmacro -%}
 <!DOCTYPE html>
-<html lang="en" class="dark">
+<html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Oura Ring Battery & Power Diagnostics</title>
-    
-    <!-- Local Static CSS Link -->
-    <link rel="stylesheet" href="/static/style.css">
-
-    <!-- Embedded Fallback Design System -->
-    <style>
-        :root {
-            --bg-main: #090d16;
-            --bg-card: #0f172a;
-            --bg-card-hover: #1e293b;
-            --bg-input: #1e293b;
-            --border-color: rgba(255, 255, 255, 0.08);
-            --text-primary: #f8fafc;
-            --text-secondary: #94a3b8;
-            --text-muted: #64748b;
-            --teal-400: #2dd4bf;
-            --teal-500: #14b8a6;
-            --emerald-400: #34d399;
-            --emerald-500: #10b981;
-            --amber-400: #fbbf24;
-            --rose-400: #f87171;
-            --rose-500: #ef4444;
-            --blue-400: #60a5fa;
-            --indigo-400: #818cf8;
-            --purple-400: #c084fc;
-            --cyan-400: #22d3ee;
-            --stealth-400: #94a3b8;
-            --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-        }
-
-        * { box-sizing: border-box; margin: 0; padding: 0; }
-        body { background-color: var(--bg-main); color: var(--text-primary); font-family: var(--font-sans); line-height: 1.5; min-height: 100vh; }
-        
-        .hidden { display: none !important; }
-
-        .app-header { background: rgba(15, 23, 42, 0.9); backdrop-filter: blur(12px); border-bottom: 1px solid var(--border-color); position: sticky; top: 0; z-index: 40; }
-        .header-container { max-width: 1280px; margin: 0 auto; padding: 0 1.5rem; height: 4.5rem; display: flex; align-items: center; justify-content: space-between; }
-        .brand-section { display: flex; align-items: center; gap: 0.875rem; }
-        .brand-icon { width: 2.75rem; height: 2.75rem; border-radius: 0.75rem; background: linear-gradient(135deg, var(--teal-500), var(--emerald-500)); display: flex; align-items: center; justify-content: center; color: #090d16; }
-        .brand-title { font-size: 1.125rem; font-weight: 700; color: #fff; display: flex; align-items: center; gap: 0.5rem; }
-        .version-tag { font-size: 0.75rem; font-weight: 600; padding: 0.15rem 0.5rem; border-radius: 0.375rem; background: rgba(45, 212, 191, 0.15); color: var(--teal-400); border: 1px solid rgba(45, 212, 191, 0.25); }
-        .brand-subtitle { font-size: 0.75rem; color: var(--text-secondary); }
-        .header-controls { display: flex; align-items: center; gap: 0.65rem; }
-
-        .ring-select { background: #1e293b; border: 1px solid rgba(45, 212, 191, 0.3); color: var(--teal-400); font-weight: 700; font-size: 0.85rem; padding: 0.45rem 0.85rem; border-radius: 0.625rem; outline: none; cursor: pointer; }
-        .ring-select:hover { border-color: var(--teal-400); }
-
-        .btn { padding: 0.5rem 1rem; border-radius: 0.5rem; font-size: 0.75rem; font-weight: 600; cursor: pointer; border: none; display: inline-flex; align-items: center; gap: 0.5rem; transition: all 0.2s ease; }
-        .btn-secondary { background: var(--bg-card-hover); color: var(--text-primary); border: 1px solid var(--border-color); }
-        .btn-secondary:hover { background: #334155; }
-        .btn-primary { background: var(--teal-400); color: #090d16; font-weight: 700; }
-        .btn-primary:hover { background: #5eead4; }
-        .btn-danger { background: rgba(248, 113, 113, 0.15); color: var(--rose-400); border: 1px solid rgba(248, 113, 113, 0.3); }
-        .btn-danger:hover { background: rgba(248, 113, 113, 0.25); }
-        .btn-icon { padding: 0.5rem; background: transparent; color: var(--text-secondary); border-radius: 0.5rem; border: 1px solid transparent; }
-        .btn-icon:hover { color: #fff; background: var(--bg-card-hover); }
-
-        .main-container { max-width: 1280px; margin: 0 auto; padding: 2rem 1.5rem; display: flex; flex-direction: column; gap: 2rem; }
-        
-        .alert-banner { background: rgba(245, 158, 11, 0.1); border: 1px solid rgba(245, 158, 11, 0.3); border-radius: 0.875rem; padding: 1rem 1.25rem; display: flex; align-items: center; justify-content: space-between; color: #fde68a; font-size: 0.875rem; }
-
-        .grid-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 1.5rem; }
-        .grid-charts { display: grid; grid-template-columns: 2fr 1fr; gap: 1.5rem; }
-        @media (max-width: 1024px) { .grid-charts { grid-template-columns: 1fr; } }
-
-        .card { background: var(--bg-card); border: 1px solid var(--border-color); border-radius: 1.25rem; padding: 1.5rem; box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.3); position: relative; }
-        .card-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 0.75rem; }
-        .card-title-sm { font-size: 0.75rem; font-weight: 700; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.05em; }
-        
-        .card-icon-wrapper { padding: 0.5rem; border-radius: 0.5rem; display: flex; align-items: center; justify-content: center; }
-        .icon-teal { background: rgba(45, 212, 191, 0.12); color: var(--teal-400); }
-        .icon-emerald { background: rgba(16, 185, 129, 0.12); color: var(--emerald-400); }
-        .icon-blue { background: rgba(96, 165, 250, 0.12); color: var(--blue-400); }
-        .icon-indigo { background: rgba(129, 140, 248, 0.12); color: var(--indigo-400); }
-
-        .card-metric-value { display: flex; align-items: baseline; gap: 0.5rem; margin-bottom: 0.5rem; }
-        .metric-number { font-size: 2.25rem; font-weight: 800; color: #fff; line-height: 1; }
-        .metric-unit { font-size: 1.125rem; font-weight: 700; color: var(--text-secondary); }
-
-        .progress-track { width: 100%; background: #1e293b; border-radius: 9999px; height: 0.625rem; overflow: hidden; margin-bottom: 0.75rem; }
-        .progress-fill { height: 100%; border-radius: 9999px; background: var(--teal-400); transition: width 0.5s ease; }
-        .progress-fill.low-battery { background: var(--rose-500); animation: pulse-low 1.5s infinite; }
-
-        @keyframes pulse-low {
-            0% { opacity: 1; }
-            50% { opacity: 0.5; }
-            100% { opacity: 1; }
-        }
-
-        .card-footer-info { display: flex; justify-content: space-between; font-size: 0.75rem; color: var(--text-secondary); }
-
-        .chart-header-row { display: flex; align-items: center; justify-content: space-between; margin-bottom: 1.25rem; }
-        .section-title { font-size: 1rem; font-weight: 700; color: #fff; display: flex; align-items: center; gap: 0.5rem; }
-        .select-dropdown { background: var(--bg-card-hover); border: 1px solid var(--border-color); color: var(--text-primary); font-size: 0.75rem; border-radius: 0.5rem; padding: 0.35rem 0.75rem; outline: none; }
-        .chart-wrapper { position: relative; height: 20rem; width: 100%; }
-
-        .breakdown-list { display: flex; flex-direction: column; gap: 1rem; margin-top: 1rem; }
-        .breakdown-box { background: #090d16; border: 1px solid var(--border-color); border-radius: 0.875rem; padding: 1rem; font-size: 0.75rem; }
-        .breakdown-box-header { display: flex; justify-content: space-between; font-weight: 600; color: var(--text-primary); margin-bottom: 0.35rem; }
-        .breakdown-desc { color: var(--text-secondary); line-height: 1.4; }
-
-        .table-wrapper { overflow-x: auto; margin-top: 1rem; }
-        .data-table { width: 100%; border-collapse: collapse; text-align: left; font-size: 0.75rem; }
-        .data-table th { background: #090d16; color: var(--text-muted); font-size: 0.65rem; text-transform: uppercase; letter-spacing: 0.05em; padding: 0.75rem 1rem; border-bottom: 1px solid var(--border-color); }
-        .data-table td { padding: 0.75rem 1rem; border-bottom: 1px solid var(--border-color); color: var(--text-primary); }
-
-        .badge-tag { white-space: nowrap; padding: 0.15rem 0.5rem; border-radius: 0.375rem; font-weight: 600; font-size: 0.7rem; display: inline-flex; align-items: center; gap: 0.35rem; }
-        .tag-rose { background: rgba(248, 113, 113, 0.15); color: var(--rose-400); border: 1px solid rgba(248, 113, 113, 0.25); }
-        .tag-emerald { background: rgba(52, 211, 153, 0.15); color: var(--emerald-400); border: 1px solid rgba(52, 211, 153, 0.25); }
-        .tag-amber { background: rgba(251, 191, 36, 0.15); color: var(--amber-400); border: 1px solid rgba(251, 191, 36, 0.25); }
-        .tag-blue { background: rgba(96, 165, 250, 0.15); color: var(--blue-400); border: 1px solid rgba(96, 165, 250, 0.25); }
-
-        .modal-backdrop { position: fixed; inset: 0; background: rgba(9, 13, 22, 0.85); backdrop-filter: blur(8px); z-index: 50; display: flex; align-items: center; justify-content: center; padding: 1rem; }
-        .modal-content { background: var(--bg-card); border: 1px solid var(--border-color); border-radius: 1.25rem; max-width: 500px; width: 100%; padding: 1.5rem; box-shadow: 0 20px 40px rgba(0, 0, 0, 0.6); display: flex; flex-direction: column; gap: 1.25rem; }
-        .input-field { width: 100%; background: var(--bg-input); border: 1px solid var(--border-color); border-radius: 0.5rem; padding: 0.625rem 0.85rem; color: #fff; font-size: 0.875rem; outline: none; }
-        .modal-error-alert { background: rgba(248, 113, 113, 0.12); border: 1px solid rgba(248, 113, 113, 0.3); color: var(--rose-400); font-size: 0.75rem; padding: 0.75rem; border-radius: 0.5rem; display: flex; align-items: flex-start; gap: 0.5rem; }
-
-        /* Emoji Grid & Color Picker */
-        .emoji-grid { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.35rem; }
-        .emoji-btn { width: 2.25rem; height: 2.25rem; font-size: 1.125rem; background: var(--bg-input); border: 1px solid var(--border-color); border-radius: 0.5rem; cursor: pointer; display: flex; align-items: center; justify-content: center; transition: all 0.15s ease; }
-        .emoji-btn:hover, .emoji-btn.active { border-color: var(--teal-400); background: rgba(45, 212, 191, 0.15); transform: scale(1.1); }
-
-        .color-grid { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.35rem; }
-        .color-btn { padding: 0.35rem 0.75rem; font-size: 0.75rem; font-weight: 600; border-radius: 0.375rem; border: 1px solid var(--border-color); cursor: pointer; background: var(--bg-input); color: var(--text-secondary); transition: all 0.15s ease; }
-        .color-btn.active { border-color: #fff; color: #fff; box-shadow: 0 0 10px rgba(255, 255, 255, 0.2); }
-
-        /* Settings Tabs */
-        .settings-nav { display: flex; border-bottom: 1px solid var(--border-color); gap: 1rem; margin-bottom: 0.5rem; }
-        .settings-tab-btn { padding: 0.5rem 0.25rem; background: transparent; border: none; border-bottom: 2px solid transparent; color: var(--text-muted); font-size: 0.85rem; font-weight: 600; cursor: pointer; }
-        .settings-tab-btn.active { color: var(--teal-400); border-bottom-color: var(--teal-400); }
-
-        .toast { position: fixed; top: 5rem; right: 1.5rem; z-index: 50; background: rgba(16, 185, 129, 0.2); border: 1px solid rgba(16, 185, 129, 0.4); color: var(--emerald-400); padding: 0.75rem 1.25rem; border-radius: 0.75rem; font-size: 0.75rem; font-weight: 600; box-shadow: 0 10px 25px rgba(0, 0, 0, 0.5); display: flex; align-items: center; gap: 0.5rem; }
-
-        .toast.toast-error { background: rgba(248, 113, 113, 0.18); border-color: rgba(248, 113, 113, 0.4); color: var(--rose-400); }
-        .comparison-row { cursor: pointer; }
-        .oauth-box { background: #090d16; border: 1px solid var(--border-color); border-radius: 0.75rem; padding: 0.85rem; }
-        .oauth-hint { font-size: 0.72rem; color: var(--text-secondary); line-height: 1.45; margin-top: 0.5rem; }
-        .oauth-hint code, .oauth-box code { background: var(--bg-input); padding: 0.05rem 0.3rem; border-radius: 0.25rem; font-size: 0.7rem; white-space: nowrap; }
-        #oauth-redirect-uri { white-space: normal; word-break: break-all; }
-        .oauth-steps { font-size: 0.78rem; color: var(--text-secondary); line-height: 1.5; padding-left: 1.2rem; display: flex; flex-direction: column; gap: 0.4rem; }
-        .oauth-steps code { background: var(--bg-input); padding: 0.05rem 0.3rem; border-radius: 0.25rem; font-size: 0.72rem; word-break: break-all; }
-        .oauth-details summary { cursor: pointer; font-size: 0.75rem; color: var(--text-muted); margin-top: 0.5rem; }
-        .oauth-details summary:hover { color: var(--text-secondary); }
-        .comparison-row:hover td { background: rgba(255, 255, 255, 0.03); }
-        .icon-amber { background: rgba(251, 191, 36, 0.12); color: var(--amber-400); }
-        button:disabled { opacity: 0.5; cursor: not-allowed; }
-        :focus-visible { outline: 2px solid var(--teal-400); outline-offset: 2px; }
-        @media (max-width: 860px) {
-            .header-container { height: auto; padding: 0.75rem 1rem; flex-wrap: wrap; gap: 0.75rem; }
-            .header-controls { flex-wrap: wrap; }
-            .chart-header-row { flex-direction: column; align-items: flex-start; gap: 0.75rem; }
-        }
-
-        /* Interactive Info Tooltip */
-        .info-btn { background: transparent; border: none; color: var(--text-muted); cursor: pointer; display: inline-flex; align-items: center; padding: 0.1rem; border-radius: 50%; transition: color 0.2s ease; }
-        .info-btn:hover { color: var(--teal-400); }
-
-        .tooltip-popover {
-            position: absolute;
-            top: 2.75rem;
-            left: 1rem;
-            right: 1rem;
-            z-index: 30;
-            background: #0f172a;
-            border: 1px solid rgba(45, 212, 191, 0.3);
-            border-radius: 0.875rem;
-            padding: 1rem;
-            box-shadow: 0 15px 30px rgba(0, 0, 0, 0.6);
-            font-size: 0.75rem;
-            color: var(--text-secondary);
-            display: flex;
-            flex-direction: column;
-            gap: 0.5rem;
-        }
-        .tooltip-header { display: flex; align-items: center; justify-content: space-between; font-weight: 700; color: #fff; border-bottom: 1px solid var(--border-color); padding-bottom: 0.35rem; }
-
-        svg.icon-inline { width: 1.25rem; height: 1.25rem; stroke-width: 2; stroke: currentColor; fill: none; stroke-linecap: round; stroke-linejoin: round; }
-    </style>
-
-    <!-- Chart.js v4.4.7 (MIT), vendored locally: no third-party requests -->
-    <script src="/static/vendor/chart.umd.min.js" defer></script>
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <title>Oura Ring Battery</title>
+    <meta name="theme-color" content="#6cc0ff">
+    <meta name="apple-mobile-web-app-title" content="Ring Battery">
+    <link rel="icon" href="/static/icons/icon.svg" type="image/svg+xml">
+    <link rel="apple-touch-icon" href="/static/icons/icon-180.png">
+    <link rel="manifest" href="/static/manifest.webmanifest" crossorigin="use-credentials">
+    <link rel="preload" href="/static/fonts/bagel-fat-one.woff2" as="font" type="font/woff2" crossorigin>
+    <link rel="stylesheet" href="/static/style.css?v={{ asset_version }}">
+    <script src="/static/ring.js?v={{ asset_version }}" defer></script>
+    <script src="/static/charts.js?v={{ asset_version }}" defer></script>
+    <script src="/static/app.js?v={{ asset_version }}" defer></script>
 </head>
-<body>
+<body data-mood="loading">
+<svg hidden>
+    <symbol id="i-sync" viewBox="0 0 24 24"><path d="M4 12a8 8 0 0 1 13.7-5.6L20 8.7M20 4v4.7h-4.7M20 12a8 8 0 0 1-13.7 5.6L4 15.3M4 20v-4.7h4.7"/></symbol>
+    <symbol id="i-gear" viewBox="0 0 24 24"><path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="2.6"/><circle cx="8" cy="17" r="2.6"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+</svg>
 
-    <!-- Header Navigation -->
-    <header class="app-header">
-        <div class="header-container">
-            <div class="brand-section">
-                <div class="brand-icon">
-                    <svg class="icon-inline" style="width: 1.5rem; height: 1.5rem;" viewBox="0 0 24 24"><path d="M22 11v2a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-2a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z"></path><path d="M6 7v10"></path><path d="M10 7v10"></path><path d="M14 7v10"></path></svg>
-                </div>
-                <div>
-                    <h1 class="brand-title" style="display: flex; align-items: center; gap: 0.5rem;">
-                        Oura Battery Diagnostics
-                        <span id="app-version-badge" class="badge-tag tag-blue" style="font-size: 0.65rem; padding: 0.15rem 0.4rem; border-radius: 0.35rem; text-transform: uppercase;">{{ app_version }}</span>
-                    </h1>
-                    <p class="brand-subtitle">Battery Life, Health Index & Discharge Rate Analytics</p>
-                </div>
-            </div>
+<template id="add-icon">{{ icon("plus") }}</template>
 
-            <div class="header-controls">
-                <a id="update-nav-badge" href="https://github.com/cipriani14/oura-ring-battery-health-tracker/releases" target="_blank" rel="noopener noreferrer" class="hidden badge-tag tag-amber" style="text-decoration: none; display: inline-flex; align-items: center; gap: 0.35rem; font-size: 0.75rem; padding: 0.35rem 0.65rem; border-radius: 0.5rem;">
-                    🚀 Update Available: <span id="latest-ver-text">v1.0.2</span>
-                </a>
-                <!-- Ring Selector Dropdown -->
-                <select id="active-ring-select" data-change="onRingSelectionChange" class="ring-select">
-                    <option value="">Loading rings...</option>
-                </select>
+<header class="top">
+    <nav id="ring-switcher" class="rings" aria-label="Rings"></nav>
+    <div class="top-actions">
+        <button type="button" class="tool" data-action="syncHistory" id="sync-btn">{{ icon("sync") }}<span>Sync</span></button>
+        <button type="button" class="tool" data-action="openSettings">{{ icon("gear") }}<span>Settings</span></button>
+    </div>
+</header>
 
-                <button data-action="triggerBackfill" class="btn btn-secondary" title="Sync & Backfill Full History">
-                    🔄 Sync History
-                </button>
-
-                <button data-action="openAddRingModal" class="btn btn-primary">
-                    + Add Ring
-                </button>
-
-                <button data-action="openSettingsModal" class="btn btn-secondary">
-                    ⚙️ Settings
-                </button>
-
-                <button data-action="refreshBatteryData" class="btn-icon" title="Refresh Data">
-                    <svg class="icon-inline" style="width: 1.1rem; height: 1.1rem;" viewBox="0 0 24 24"><path d="M3 12a9 9 0 0 1 15-6.7L21 8"></path><path d="M21 3v5h-5"></path><path d="M21 12a9 9 0 0 1-15 6.7L3 16"></path><path d="M3 21v-5h5"></path></svg>
-                </button>
+<main>
+    <section class="hero" aria-labelledby="headline">
+        <div class="hero-copy">
+            <h1 id="headline">Checking your ring</h1>
+            <p id="subline" class="lede">Fetching the latest reading.</p>
+            <div id="notice" class="notice" hidden>
+                <p id="notice-text"></p>
+                <button type="button" class="btn" id="notice-btn"></button>
             </div>
         </div>
-    </header>
+        <div class="tank" id="tank"></div>
+        <dl class="facts">
+            <div><dt>Used per day</dt><dd id="fact-drain">–</dd><dd class="note" id="fact-drain-note"></dd></div>
+            <div><dt>A full charge lasts</dt><dd id="fact-life">–</dd><dd class="note" id="fact-life-note"></dd></div>
+            <div><dt>Between charges</dt><dd id="fact-gap">–</dd><dd class="note">on average</dd></div>
+            <div><dt>Time on the charger</dt><dd id="fact-charge">–</dd><dd class="note">on average</dd></div>
+        </dl>
+    </section>
 
-    <main class="main-container">
+    <section class="family" id="family" aria-labelledby="family-title" hidden>
+        <h2 id="family-title">Who’s next on the charger</h2>
+        <ol id="family-list"></ol>
+    </section>
 
-        <!-- Toast Alert Notification -->
-        <div id="toast-notification" class="toast hidden">
-            <svg class="icon-inline" viewBox="0 0 24 24"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path><polyline points="22 4 12 14.01 9 11.01"></polyline></svg>
-            <span id="toast-message">Success</span>
-        </div>
-
-        <!-- Mock Data Banner -->
-        <div id="mock-banner" class="alert-banner hidden">
-            <div style="display: flex; align-items: center; gap: 0.75rem;">
-                <svg class="icon-inline" style="color: var(--amber-400);" viewBox="0 0 24 24"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>
-                <span>No live Oura Ring registered. Add your <strong>Personal Access Token</strong> to start tracking. The numbers below are demo data.</span>
-            </div>
-            <button data-action="openAddRingModal" class="btn btn-primary" style="padding: 0.35rem 0.75rem; font-size: 0.75rem;">+ Add Ring</button>
-        </div>
-
-        <!-- Re-authorization needed -->
-        <div id="reauth-banner" class="alert-banner hidden" style="background: rgba(248, 113, 113, 0.1); border-color: rgba(248, 113, 113, 0.35); color: #fecaca;">
-            <span>🔌 Oura access for <strong id="reauth-ring-name">this ring</strong> has expired or was revoked. Reconnect to resume syncing.</span>
-            <button data-action="startOAuthReconnect" class="btn btn-primary" style="padding: 0.35rem 0.75rem; font-size: 0.75rem;">Reconnect with Oura</button>
-        </div>
-
-        <!-- Metric Cards -->
-        <div class="grid-metrics">
-
-            <!-- Card 1: Current Charge Level -->
-            <div class="card" id="card-battery-container">
-                <div class="card-header">
-                    <span class="card-title-sm"><span id="active-ring-emoji-tag">💍</span> Current Battery</span>
-                    <div class="card-icon-wrapper icon-teal">
-                        <svg class="icon-inline" viewBox="0 0 24 24"><rect width="16" height="10" x="2" y="7" rx="2" ry="2"></rect><line x1="22" x2="22" y1="11" y2="13"></line></svg>
-                    </div>
-                </div>
-                <div class="card-metric-value">
-                    <span id="card-battery-level" class="metric-number">--</span>
-                    <span class="metric-unit">%</span>
-                    <span id="low-battery-alert-badge" class="badge-tag tag-rose hidden">⚠️ Low Battery (&le;25%)</span>
-                </div>
-                <div class="progress-track">
-                    <div id="card-battery-bar" class="progress-fill" style="width: 0%"></div>
-                </div>
-                <div class="card-footer-info">
-                    <span>State: <strong id="card-battery-state" style="color: #fff;">--</strong></span>
-                    <span id="card-last-sync">Synced: --</span>
-                </div>
-            </div>
-
-            <!-- Card 2: Estimated Battery Remaining -->
-            <div class="card">
-                <div class="card-header">
-                    <span class="card-title-sm">Time Remaining</span>
-                    <div class="card-icon-wrapper icon-emerald">
-                        <svg class="icon-inline" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 16 14"></polyline></svg>
-                    </div>
-                </div>
-                <div class="card-metric-value">
-                    <span id="card-est-days" class="metric-number">--</span>
-                    <span class="metric-unit">days</span>
-                </div>
-                <p id="card-est-hours" style="font-size: 0.75rem; font-weight: 600; color: var(--emerald-400); margin-bottom: 0.35rem;">~-- hours left</p>
-                <p style="font-size: 0.75rem; color: var(--text-muted);">Estimated until 0% based on recent discharge trends.</p>
-            </div>
-
-            <!-- Card 3: Daily Discharge Rate -->
-            <div class="card">
-                <div class="card-header">
-                    <div style="display: flex; align-items: center; gap: 0.35rem;">
-                        <span class="card-title-sm">Daily Drain Rate</span>
-                        <button class="info-btn" data-action="toggleDrainTooltip" title="How is this calculated?">
-                            <svg class="icon-inline" style="width: 0.875rem; height: 0.875rem;" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line></svg>
-                        </button>
-                    </div>
-                    <div class="card-icon-wrapper icon-blue">
-                        <svg class="icon-inline" viewBox="0 0 24 24"><polyline points="23 18 13.5 8.5 8.5 13.5 1 6"></polyline><polyline points="17 18 23 18 23 12"></polyline></svg>
-                    </div>
-                </div>
-                <div class="card-metric-value">
-                    <span id="card-drain-rate" class="metric-number">--</span>
-                    <span class="metric-unit">%/day</span>
-                </div>
-                <p id="card-drain-badge" style="font-size: 0.75rem; color: var(--text-secondary);">Oura Standard Target: ~14.3% per day (~7 days life).</p>
-
-                <!-- Tooltip Popover -->
-                <div id="drain-tooltip-popover" class="tooltip-popover hidden">
-                    <div class="tooltip-header">
-                        <strong style="color: var(--teal-400);">Daily Drain Rate Calculation</strong>
-                        <button data-action="toggleDrainTooltip" style="background:none; border:none; color: var(--text-muted); cursor:pointer; font-size: 1rem;">&times;</button>
-                    </div>
-                    <div style="display: flex; flex-direction: column; gap: 0.4rem; line-height: 1.4;">
-                        <p>• <strong>Standard Reference</strong>: Standard target rate is ~14.3%/day (7 days battery life).</p>
-                        <p>• <strong>Empirical Measurement</strong>: Once ~6 hours of discharge data are logged, the rate is measured from the last 72 hours (falling back to 30 days). Charging periods are excluded, so a top-up doesn't skew the result.</p>
-                    </div>
-                </div>
-            </div>
-
-            <!-- Card 4: Battery Health Index -->
-            <div class="card">
-                <div class="card-header">
-                    <span class="card-title-sm">Battery Health</span>
-                    <div class="card-icon-wrapper icon-indigo">
-                        <svg class="icon-inline" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path></svg>
-                    </div>
-                </div>
-                <div class="card-metric-value" style="margin-bottom: 0.65rem;">
-                    <span id="card-health-rating" class="metric-number" style="font-size: 1.85rem; color: var(--emerald-400);">--</span>
-                </div>
-                <div style="font-size: 0.75rem; color: var(--text-secondary); display: flex; flex-direction: column; gap: 0.25rem; border-top: 1px solid var(--border-color); padding-top: 0.6rem;">
-                    <p><strong id="card-hardware" style="color: #fff; font-weight: 600;">--</strong></p>
-                    <p>Firmware: <span id="card-firmware" style="color: var(--text-primary);">--</span></p>
-                    <p id="card-activation-row" class="hidden">Activated: <span id="card-activation-date" style="color: var(--text-primary);">--</span></p>
-                </div>
-            </div>
-
-        </div>
-
-        <!-- Multi-Ring Comparison (shown when 2+ rings are registered) -->
-        <div id="comparison-card" class="card hidden">
-            <div class="chart-header-row" style="margin-bottom: 0.5rem;">
-                <h2 class="section-title">💍 Ring Comparison</h2>
-            </div>
-            <div class="table-wrapper">
-                <table class="data-table">
-                    <thead>
-                        <tr>
-                            <th>Ring</th>
-                            <th>Battery</th>
-                            <th>Drain Rate</th>
-                            <th>Est. Remaining</th>
-                            <th>Health</th>
-                            <th>Last Synced</th>
-                        </tr>
-                    </thead>
-                    <tbody id="comparison-tbody"></tbody>
-                </table>
-            </div>
-        </div>
-
-        <!-- Battery Charts Section -->
-        <div class="grid-charts">
-
-            <!-- Chart 1: Discharge Curve -->
-            <div class="card">
-                <div class="chart-header-row">
-                    <div>
-                        <h2 class="section-title">
-                            <svg class="icon-inline" style="color: var(--teal-400);" viewBox="0 0 24 24"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline></svg>
-                            Battery Discharge & Recharge Curve
-                        </h2>
-                        <p id="chart-subtext" style="font-size: 0.75rem; color: var(--text-secondary); margin-top: 0.25rem;">Tracks continuous drain slope and detects charge cycles.</p>
-                    </div>
-                    <div style="display: flex; gap: 0.5rem; align-items: center;">
-                        <div id="custom-date-picker" class="hidden" style="display: flex; gap: 0.35rem; align-items: center; background: rgba(30,41,59,0.5); padding: 0.25rem 0.5rem; border-radius: 0.5rem; border: 1px solid rgba(255,255,255,0.05);">
-                            <input type="date" id="custom-start-date" class="input-field" style="padding: 0.15rem 0.25rem; font-size: 0.8rem; background: transparent; border: none; color: white;">
-                            <span style="color: var(--text-muted); font-size: 0.75rem;">to</span>
-                            <input type="date" id="custom-end-date" class="input-field" style="padding: 0.15rem 0.25rem; font-size: 0.8rem; background: transparent; border: none; color: white;">
-                            <button data-action="applyCustomDateRange" class="btn btn-primary" style="padding: 0.15rem 0.5rem; font-size: 0.75rem; border-radius: 0.25rem;">Go</button>
-                        </div>
-                        <select id="history-days-select" data-change="onHistoryDaysChange" class="select-dropdown">
-                            <option value="7">7 Days</option>
-                            <option value="14">14 Days</option>
-                            <option value="30" selected>30 Days</option>
-                            <option value="90">90 Days</option>
-                            <option value="365">1 Year (All History)</option>
-                            <option value="custom">Custom Range...</option>
-                        </select>
-                    </div>
-                </div>
-                <div class="chart-wrapper">
-                    <canvas id="batteryCurveChart"></canvas>
-                </div>
-            </div>
-
-            <!-- Health Breakdown -->
-            <div class="card" style="display: flex; flex-direction: column; gap: 1rem;">
-                <h2 class="section-title">
-                    <svg class="icon-inline" style="color: var(--emerald-400);" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"></circle><path d="m14 9-2 3-2-1"></path></svg>
-                    Power Health Breakdown
-                </h2>
-
-                <div class="breakdown-list">
-                    <div class="breakdown-box">
-                        <div class="breakdown-box-header">
-                            <span>Drain Efficiency:</span>
-                            <span id="health-drain-status" style="color: var(--emerald-400);">Optimal</span>
-                        </div>
-                        <p id="health-drain-desc" class="breakdown-desc">Your ring averages normal battery consumption per 24 hours.</p>
-                    </div>
-
-                    <div class="breakdown-box">
-                        <div class="breakdown-box-header">
-                            <span>Target Baseline:</span>
-                            <span style="color: var(--teal-400);">Auto-Detecting</span>
-                        </div>
-                        <p class="breakdown-desc">Ring hardware model, finish, and pairing date are detected automatically from your Oura API callback.</p>
-                    </div>
-
-                    <div class="breakdown-box">
-                        <div class="breakdown-box-header">
-                            <span>Optimization Tip:</span>
-                        </div>
-                        <p class="breakdown-desc">To prolong overall lithium-ion cell life, keep battery levels between 20% and 80% and avoid leaving the ring on charger overnight.</p>
-                    </div>
-                </div>
-            </div>
-
-        </div>
-
-        <!-- Section 2B: Daily Drain Rate (%/Day) Line Graph -->
-        <div class="card" style="margin-top: 1.5rem;">
-            <div class="chart-header-row">
-                <div>
-                    <h2 class="section-title">
-                        <svg class="icon-inline" style="color: var(--blue-400);" viewBox="0 0 24 24"><polyline points="23 18 13.5 8.5 8.5 13.5 1 6"></polyline><polyline points="17 18 23 18 23 12"></polyline></svg>
-                        Daily Battery Drain Rate Trend (% / Day)
-                    </h2>
-                    <p id="drain-chart-subtext" style="font-size: 0.75rem; color: var(--text-secondary); margin-top: 0.25rem;">
-                        Tracks net daily battery consumption speed (%/24h). Flat baseline (~12-15%) indicates healthy cell efficiency; upward slope (>25%) alerts to battery wear or background firmware drain bugs.
-                    </p>
-                </div>
-                <div style="display: flex; gap: 0.75rem; align-items: center;">
-                    <div style="display: flex; gap: 0.35rem; align-items: center;">
-                        <span class="badge-tag tag-emerald" style="font-size: 0.7rem;">🟢 &lt;16%/d Healthy</span>
-                        <span class="badge-tag tag-amber" style="font-size: 0.7rem;">🟡 16-25%/d Wear</span>
-                        <span class="badge-tag tag-rose" style="font-size: 0.7rem;">🔴 &gt;25%/d Degraded</span>
-                    </div>
-                    <div id="drain-custom-date-picker" class="hidden" style="display: flex; gap: 0.35rem; align-items: center; background: rgba(30,41,59,0.5); padding: 0.25rem 0.5rem; border-radius: 0.5rem; border: 1px solid rgba(255,255,255,0.05);">
-                        <input type="date" id="drain-custom-start-date" class="input-field" style="padding: 0.15rem 0.25rem; font-size: 0.8rem; background: transparent; border: none; color: white;">
-                        <span style="color: var(--text-muted); font-size: 0.75rem;">to</span>
-                        <input type="date" id="drain-custom-end-date" class="input-field" style="padding: 0.15rem 0.25rem; font-size: 0.8rem; background: transparent; border: none; color: white;">
-                        <button data-action="applyDrainCustomDateRange" class="btn btn-primary" style="padding: 0.15rem 0.5rem; font-size: 0.75rem; border-radius: 0.25rem;">Go</button>
-                    </div>
-                    <select id="drain-days-select" data-change="onDrainDaysChange" class="select-dropdown">
-                        <option value="7">7 Days</option>
-                        <option value="14">14 Days</option>
-                        <option value="30" selected>30 Days</option>
-                        <option value="90">90 Days</option>
-                        <option value="365">1 Year (All History)</option>
-                        <option value="custom">Custom Range...</option>
-                    </select>
-                </div>
-            </div>
-            <div class="chart-wrapper" style="height: 260px;">
-                <canvas id="drainRateLineChart"></canvas>
-            </div>
-        </div>
-
-        <!-- Section 3: Recharge Cycles & History Table -->
-        <div class="card">
-            <div class="chart-header-row" style="margin-bottom: 0.75rem;">
-                <div>
-                    <h2 class="section-title">
-                        <svg class="icon-inline" style="color: var(--amber-400);" viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg>
-                        Charge Cycles & Recharge Events
-                    </h2>
-                    <p style="font-size: 0.75rem; color: var(--text-secondary); margin-top: 0.25rem;">Recorded charging sessions, charge rates (%/hr), and duration.</p>
-                </div>
-            </div>
-
-            <!-- Charge Cycle Summary Metrics -->
-            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 1rem; margin-bottom: 1.25rem;">
-                <div style="background: rgba(30,41,59,0.6); border: 1px solid var(--border-color); border-radius: 0.875rem; padding: 0.85rem 1.15rem; display: flex; align-items: center; justify-content: space-between;">
-                    <div>
-                        <span style="font-size: 0.7rem; font-weight: 700; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.05em;">Avg Days Between Charges</span>
-                        <div style="font-size: 1.5rem; font-weight: 800; color: #fff; margin-top: 0.15rem; display: flex; align-items: baseline; gap: 0.35rem;">
-                            <span id="stat-avg-interval">--</span>
-                            <span style="font-size: 0.85rem; font-weight: 600; color: var(--text-secondary);">days</span>
-                        </div>
-                    </div>
-                    <div class="card-icon-wrapper icon-teal" style="padding: 0.6rem;">
-                        <svg class="icon-inline" style="width: 1.25rem; height: 1.25rem;" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>
-                    </div>
-                </div>
-
-                <div style="background: rgba(30,41,59,0.6); border: 1px solid var(--border-color); border-radius: 0.875rem; padding: 0.85rem 1.15rem; display: flex; align-items: center; justify-content: space-between;">
-                    <div>
-                        <span style="font-size: 0.7rem; font-weight: 700; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.05em;">Avg Time to Charge</span>
-                        <div style="font-size: 1.5rem; font-weight: 800; color: #fff; margin-top: 0.15rem; display: flex; align-items: baseline; gap: 0.35rem;">
-                            <span id="stat-avg-duration">--</span>
-                            <span style="font-size: 0.85rem; font-weight: 600; color: var(--text-secondary);">mins</span>
-                        </div>
-                    </div>
-                    <div class="card-icon-wrapper icon-amber" style="padding: 0.6rem;">
-                        <svg class="icon-inline" style="width: 1.25rem; height: 1.25rem;" viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg>
-                    </div>
-                </div>
-            </div>
-
-            <div class="table-wrapper">
-                <table class="data-table">
-                    <thead>
-                        <tr>
-                            <th>Start Time</th>
-                            <th>End Time</th>
-                            <th>Start Level</th>
-                            <th>End Level</th>
-                            <th>Duration</th>
-                            <th>Charge Speed</th>
-                        </tr>
-                    </thead>
-                    <tbody id="charge-history-tbody">
-                        <tr>
-                            <td colspan="6" style="text-align: center; color: var(--text-muted); padding: 1.5rem;">Loading charge history...</td>
-                        </tr>
-                    </tbody>
-                </table>
-            </div>
-        </div>
-
-    </main>
-
-    <!-- Add Ring Modal -->
-    <div id="addRingModal" class="modal-backdrop hidden">
-        <div class="modal-content">
-            <div style="display: flex; align-items: center; justify-content: space-between;">
-                <h3 style="font-size: 1rem; font-weight: 700; color: #fff; display: flex; align-items: center; gap: 0.5rem;">
-                    <svg class="icon-inline" style="color: var(--teal-400);" viewBox="0 0 24 24"><circle cx="7.5" cy="15.5" r="5.5"></circle><path d="m21 2-9.6 9.6"></path><path d="m15.5 7.5 3 3.5"></path></svg>
-                    Register Oura Ring Profile
-                </h3>
-                <button data-action="closeAddRingModal" class="btn-icon">
-                    <svg class="icon-inline" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
-                </button>
-            </div>
-
-            <p style="font-size: 0.75rem; color: var(--text-secondary); line-height: 1.4;">
-                Give the ring a label (e.g. <strong>Wife's Ring</strong>), then connect it to the Oura account that owns it.
-            </p>
-
-            <div id="modal-error" class="modal-error-alert hidden">
-                <svg class="icon-inline" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg>
-                <span id="modal-error-text">Error validating token.</span>
-            </div>
-
+    <section class="history" aria-labelledby="history-title">
+        <div class="section-head">
             <div>
-                <label style="display: block; font-size: 0.75rem; font-weight: 600; color: var(--text-secondary); margin-bottom: 0.35rem;">Ring Label / Owner Name</label>
-                <input type="text" id="ring-label-input" maxlength="100" placeholder="e.g. Wife's Oura Ring" class="input-field">
+                <h2 id="history-title">Ups and downs</h2>
+                <p id="history-sub">Battery level, and how much each day used.</p>
             </div>
+            <div class="ranges" id="ranges" role="group" aria-label="Time range"></div>
+        </div>
+        <form id="custom-range" class="custom-range" hidden>
+            <label>From <input type="date" id="range-start" required></label>
+            <label>To <input type="date" id="range-end" required></label>
+            <button class="btn">Show</button>
+        </form>
+        <div id="history-chart" class="chart"></div>
+        {{ pace_key() }}
+        <details class="table-view">
+            <summary>Daily use as a table</summary>
+            <div class="scroll"><table>
+                <thead><tr><th>Day</th><th>Used</th><th>Full charge would last</th></tr></thead>
+                <tbody id="drain-tbody"></tbody>
+            </table></div>
+        </details>
+    </section>
 
-            <div>
-                <label style="display: block; font-size: 0.75rem; font-weight: 600; color: var(--text-secondary); margin-bottom: 0.35rem;">Choose Icon / Emoji</label>
-                <div class="emoji-grid" id="new-ring-emoji-grid">
-                    <button class="emoji-btn active" data-action="selectNewEmoji" data-arg="💍">💍</button>
-                    <button class="emoji-btn" data-action="selectNewEmoji" data-arg="⚡">⚡</button>
-                    <button class="emoji-btn" data-action="selectNewEmoji" data-arg="👑">👑</button>
-                    <button class="emoji-btn" data-action="selectNewEmoji" data-arg="🌸">🌸</button>
-                    <button class="emoji-btn" data-action="selectNewEmoji" data-arg="🖤">🖤</button>
-                    <button class="emoji-btn" data-action="selectNewEmoji" data-arg="🐺">🐺</button>
-                    <button class="emoji-btn" data-action="selectNewEmoji" data-arg="🦁">🦁</button>
-                    <button class="emoji-btn" data-action="selectNewEmoji" data-arg="💎">💎</button>
-                    <button class="emoji-btn" data-action="selectNewEmoji" data-arg="🚀">🚀</button>
-                </div>
-            </div>
-
-            <!-- OAuth (recommended) -->
-            <div id="oauth-section" class="oauth-box hidden">
-                <button id="oauth-connect-btn" data-action="startOAuthNew" class="btn btn-primary" style="width: 100%; justify-content: center; padding: 0.7rem;">🔗 Connect with Oura</button>
-                <p class="oauth-hint" id="oauth-mode-hint">You'll approve access on Oura's site, then return here automatically.</p>
-                <p class="oauth-hint"><a href="#" data-action="openPasteModal" style="color: var(--text-muted); text-decoration: underline;">Finish a connection you already started</a></p>
-            </div>
-
-            <!-- Shown when OAuth isn't configured -->
-            <div id="oauth-setup-hint" class="oauth-box hidden">
-                <p class="oauth-hint" style="margin-top: 0;">
-                    <strong>Oura no longer issues new Personal Access Tokens.</strong> To connect new rings, register this app at
-                    <a href="https://developer.ouraring.com/applications" target="_blank" rel="noopener noreferrer" style="color: var(--teal-400); text-decoration: underline;">developer.ouraring.com/applications</a>
-                    with a redirect URI such as <code id="oauth-redirect-uri">…</code> (Oura only accepts <code>http://</code> for <code>localhost</code>), then set <code>OURA_CLIENT_ID</code> and <code>OURA_CLIENT_SECRET</code> in <code>.env</code> and restart. See the README for details.
-                </p>
-            </div>
-
-            <!-- Legacy PAT -->
-            <details id="pat-details" class="oauth-details">
-                <summary>Use an existing Personal Access Token (deprecated)</summary>
-                <div style="margin-top: 0.5rem;">
-                    <input type="password" id="pat-input" autocomplete="off" spellcheck="false" placeholder="Personal Access Token" class="input-field">
-                    <div style="display: flex; justify-content: flex-end; margin-top: 0.5rem;">
-                        <button id="save-ring-btn" data-action="saveNewRing" class="btn btn-secondary">Save with Token</button>
-                    </div>
-                </div>
+    <section class="stack-band" aria-labelledby="stack-title">
+        <div class="stack-copy">
+            <h2 id="stack-title">The stack</h2>
+            <p>Every time you unplug, a new ring goes on the peg. The wider it is, the longer that charge lasted. Its color shows how hard the battery was working.</p>
+            {{ pace_key() }}
+            <div class="run" id="run-detail" aria-live="polite"></div>
+        </div>
+        <div class="stack-toy">
+            <ol id="stack" class="stack"></ol>
+            <button type="button" class="btn quiet" id="stack-more" data-action="toggleStack" hidden></button>
+        </div>
+        <div class="stack-foot">
+            <dl class="records" id="records"></dl>
+            <details class="table-view">
+                <summary>Every charge as a table</summary>
+                <div class="scroll"><table>
+                    <thead><tr><th>Plugged in</th><th>From</th><th>To</th><th>Took</th><th>Speed</th></tr></thead>
+                    <tbody id="charges-tbody"></tbody>
+                </table></div>
             </details>
+        </div>
+    </section>
 
-            <div style="display: flex; justify-content: flex-end; gap: 0.75rem;">
-                <button data-action="closeAddRingModal" class="btn btn-secondary">Cancel</button>
+    <section class="age" aria-labelledby="age-title">
+        <div class="age-wear">
+            <h2 id="age-title">Is it wearing out?</h2>
+            <p id="age-text"></p>
+            <div id="age-bars" class="age-bars"></div>
+            <p class="small">Runtime also moves with workouts, blood oxygen sensing, firmware and temperature, so read this as a trend. Lithium cells age slowest between 20% and 80%, and off the charger overnight.</p>
+        </div>
+        <div class="age-week">
+            <h2 id="week-title">Your week</h2>
+            <p id="week-text"></p>
+            <div id="week-bars" class="week-bars"></div>
+        </div>
+    </section>
+</main>
+
+<footer class="foot">
+    <dl>
+        <div><dt>Ring</dt><dd id="ring-hardware">–</dd></div>
+        <div><dt>Firmware</dt><dd id="ring-firmware">–</dd></div>
+        <div><dt>In use since</dt><dd id="ring-since">–</dd></div>
+        <div><dt>Battery rating</dt><dd id="ring-rating">–</dd></div>
+    </dl>
+    <details class="how">
+        <summary>How the numbers are worked out</summary>
+        <p>Daily use is measured from the last 72 hours of readings, or the last 30 days if there aren’t enough. Time on the charger is left out, so a quick top-up doesn’t hide the real drain. Until a ring has about 6 hours of readings, the page uses Oura’s usual 14.3% a day.</p>
+        <p>The rating compares daily use with a healthy ring: up to 15% is excellent, up to 22% good, up to 30% fair, and anything above that degraded.</p>
+    </details>
+    <p class="foot-links">
+        <button type="button" class="link" data-action="exportCsv">Download readings (CSV)</button>
+        <span id="app-version">{{ app_version }}</span>
+        <a id="update-link" href="https://github.com/cipriani14/oura-ring-battery-health-tracker/releases" target="_blank" rel="noopener noreferrer" hidden></a>
+    </p>
+</footer>
+
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+<dialog id="add-dialog" aria-labelledby="add-title">
+    <div class="sheet">
+        <div class="sheet-head"><h2 id="add-title">Add a ring</h2><button type="button" class="round" data-action="closeDialog" aria-label="Close">{{ icon("close") }}</button></div>
+        <p class="error" id="add-error" role="alert" hidden></p>
+        <label class="field">Name<input type="text" id="new-label" maxlength="100" placeholder="Whose ring is it?" autocomplete="off"></label>
+        {{ emoji_picker("new-emoji") }}
+        <div id="oauth-section" hidden>
+            <button type="button" id="oauth-connect-btn" data-action="connectNew" class="btn wide">Connect with Oura</button>
+            <p class="small" id="oauth-mode-hint"></p>
+            <button type="button" class="link small" data-action="openPaste">Finish a connection you already started</button>
+        </div>
+        <div id="oauth-setup-hint" class="tip" hidden>
+            <p><strong>One-time setup needed.</strong> Oura no longer issues Personal Access Tokens, so new rings connect through an app you register at
+            <a href="https://developer.ouraring.com/applications" target="_blank" rel="noopener noreferrer">developer.ouraring.com</a>.</p>
+            <p>Use <code id="oauth-redirect-uri">…</code> as the redirect address (Oura only accepts <code>http://</code> for <code>localhost</code>), put <code>OURA_CLIENT_ID</code> and <code>OURA_CLIENT_SECRET</code> in <code>.env</code>, then restart. The README has the full steps.</p>
+        </div>
+        <details id="pat-details">
+            <summary>Use an existing Personal Access Token</summary>
+            <form id="pat-form" class="inline-form">
+                <input type="password" id="new-pat" autocomplete="off" spellcheck="false" placeholder="Token" aria-label="Personal Access Token">
+                <button class="btn quiet" id="pat-btn">Add ring</button>
+            </form>
+        </details>
+    </div>
+</dialog>
+
+<dialog id="paste-dialog" aria-labelledby="paste-title">
+    <form class="sheet" id="paste-form">
+        <div class="sheet-head"><h2 id="paste-title">Finish connecting</h2><button type="button" class="round" data-action="closeDialog" aria-label="Close">{{ icon("close") }}</button></div>
+        <ol class="steps">
+            <li>In the Oura tab, log in as the ring’s owner and approve access.</li>
+            <li>That tab then goes to <code id="paste-redirect-uri">…/oauth/callback</code> and shows an error like “This site can’t be reached”. That’s expected.</li>
+            <li>Copy the full address from that tab and paste it here within a few minutes. It contains <code>code=</code>.</li>
+        </ol>
+        <p class="error" id="paste-error" role="alert" hidden></p>
+        <label class="field">Address from the Oura tab<input type="text" id="paste-input" autocomplete="off" spellcheck="false" placeholder="http://localhost:8899/oauth/callback?code=…"></label>
+        <button class="btn wide" id="paste-btn">Finish connecting</button>
+    </form>
+</dialog>
+
+<dialog id="settings-dialog" aria-labelledby="settings-title">
+    <form class="sheet" id="settings-form">
+        <div class="sheet-head"><h2 id="settings-title">Settings</h2><button type="button" class="round" data-action="closeDialog" aria-label="Close">{{ icon("close") }}</button></div>
+        <p class="error" id="settings-error" role="alert" hidden></p>
+        <div id="settings-empty" class="tip" hidden><p>Connect a ring and you can name it, color it and set a battery target here.</p><button type="button" class="btn" data-action="openAdd">Add a ring</button></div>
+        <div id="settings-fields">
+            <label class="field" id="settings-ring-row">Ring<select id="settings-ring"></select></label>
+            <label class="field">Name<input type="text" id="edit-label" maxlength="100" required autocomplete="off"></label>
+            {{ emoji_picker("edit-emoji") }}
+            <fieldset class="field">
+                <legend>Color</legend>
+                <div class="picks" id="edit-tint">
+                    {%- for value, name in tints %}
+                    <label class="pick tint" data-tint="{{ value }}" title="{{ name }}"><input type="radio" name="edit-tint" value="{{ value }}" aria-label="{{ name }}"><span></span></label>
+                    {%- endfor %}
+                </div>
+            </fieldset>
+            <label class="field">Days you want from a full charge<input type="number" id="edit-target" min="1" max="30" step="0.5" inputmode="decimal"></label>
+            <div class="field">
+                <span>Oura connection</span>
+                <div class="row"><span id="auth-status"></span><button type="button" class="btn quiet" id="settings-oauth-btn" data-action="connectFromSettings" hidden></button></div>
+            </div>
+            <label class="field" id="edit-pat-row">New Personal Access Token<input type="password" id="edit-pat" autocomplete="off" spellcheck="false" placeholder="Leave empty to keep the current one"></label>
+            <div class="row end">
+                <button type="button" class="btn danger" id="remove-btn" data-action="removeRing">Remove ring</button>
+                <button class="btn" id="settings-save">Save</button>
             </div>
         </div>
-    </div>
-
-    <!-- Finish Oura connection (copy-paste flow) -->
-    <div id="oauthPasteModal" class="modal-backdrop hidden">
-        <div class="modal-content">
-            <div style="display: flex; align-items: center; justify-content: space-between;">
-                <h3 style="font-size: 1rem; font-weight: 700; color: #fff;">🔗 Finish Connecting to Oura</h3>
-                <button data-action="closePasteModal" class="btn-icon">
-                    <svg class="icon-inline" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
-                </button>
-            </div>
-            <ol class="oauth-steps">
-                <li>In the Oura tab, log in (as the ring's owner) and approve access.</li>
-                <li>Oura then sends that tab to <code id="paste-redirect-uri">…/oauth/callback</code>. It will show an error such as <em>"This site can't be reached"</em>. That's expected.</li>
-                <li>Copy the <strong>full address</strong> from that tab's address bar (it contains <code>code=</code>) and paste it below within a few minutes.</li>
-            </ol>
-            <div id="paste-error" class="modal-error-alert hidden"><span id="paste-error-text"></span></div>
-            <input type="text" id="oauth-paste-input" autocomplete="off" spellcheck="false" placeholder="http://localhost:8899/oauth/callback?code=…&amp;state=…" class="input-field">
-            <div style="display: flex; justify-content: flex-end; gap: 0.75rem;">
-                <button data-action="closePasteModal" class="btn btn-secondary">Cancel</button>
-                <button id="oauth-paste-btn" data-action="completeOAuthManually" class="btn btn-primary">Finish Connecting</button>
-            </div>
-        </div>
-    </div>
-
-    <!-- Settings Modal -->
-    <div id="settingsModal" class="modal-backdrop hidden">
-        <div class="modal-content" style="max-width: 540px;">
-            <div style="display: flex; align-items: center; justify-content: space-between;">
-                <h3 style="font-size: 1rem; font-weight: 700; color: #fff; display: flex; align-items: center; gap: 0.5rem;">
-                    ⚙️ Settings & Ring Customization
-                </h3>
-                <button data-action="closeSettingsModal" class="btn-icon">
-                    <svg class="icon-inline" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
-                </button>
-            </div>
-
-            <div class="settings-nav">
-                <button class="settings-tab-btn active" data-action="switchSettingsTab" data-arg="profiles">💍 Ring Profiles</button>
-                <button class="settings-tab-btn" data-action="switchSettingsTab" data-arg="export">📥 CSV & Data Export</button>
-            </div>
-
-            <!-- Tab 1: Ring Profiles -->
-            <div id="tab-profiles" style="display: flex; flex-direction: column; gap: 1rem;">
-                <div>
-                    <label style="display: block; font-size: 0.75rem; font-weight: 600; color: var(--text-secondary); margin-bottom: 0.35rem;">Select Ring Profile to Edit</label>
-                    <select id="settings-ring-select" data-change="loadSettingsForSelectedRing" class="input-field">
-                        <!-- Populated dynamically -->
-                    </select>
-                </div>
-
-                <div>
-                    <label style="display: block; font-size: 0.75rem; font-weight: 600; color: var(--text-secondary); margin-bottom: 0.35rem;">Ring Custom Name</label>
-                    <input type="text" id="edit-ring-label" maxlength="100" class="input-field">
-                </div>
-
-                <div>
-                    <label style="display: block; font-size: 0.75rem; font-weight: 600; color: var(--text-secondary); margin-bottom: 0.35rem;">Choose Emoji Icon</label>
-                    <div class="emoji-grid" id="edit-ring-emoji-grid">
-                        <button class="emoji-btn" data-action="selectEditEmoji" data-arg="💍">💍</button>
-                        <button class="emoji-btn" data-action="selectEditEmoji" data-arg="⚡">⚡</button>
-                        <button class="emoji-btn" data-action="selectEditEmoji" data-arg="👑">👑</button>
-                        <button class="emoji-btn" data-action="selectEditEmoji" data-arg="🌸">🌸</button>
-                        <button class="emoji-btn" data-action="selectEditEmoji" data-arg="🖤">🖤</button>
-                        <button class="emoji-btn" data-action="selectEditEmoji" data-arg="🐺">🐺</button>
-                        <button class="emoji-btn" data-action="selectEditEmoji" data-arg="🦁">🦁</button>
-                        <button class="emoji-btn" data-action="selectEditEmoji" data-arg="💎">💎</button>
-                        <button class="emoji-btn" data-action="selectEditEmoji" data-arg="🚀">🚀</button>
-                    </div>
-                </div>
-
-                <div>
-                    <label style="display: block; font-size: 0.75rem; font-weight: 600; color: var(--text-secondary); margin-bottom: 0.35rem;">Accent Color Tag</label>
-                    <div class="color-grid" id="edit-ring-color-grid">
-                        <button class="color-btn active" style="background: rgba(45, 212, 191, 0.2); border-color: var(--teal-400); color: var(--teal-400);" data-action="selectColorTag" data-arg="teal">Teal</button>
-                        <button class="color-btn" style="background: rgba(52, 211, 153, 0.2); border-color: var(--emerald-400); color: var(--emerald-400);" data-action="selectColorTag" data-arg="emerald">Emerald</button>
-                        <button class="color-btn" style="background: rgba(248, 113, 113, 0.2); border-color: var(--rose-400); color: var(--rose-400);" data-action="selectColorTag" data-arg="rose">Rose Gold</button>
-                        <button class="color-btn" style="background: rgba(251, 191, 36, 0.2); border-color: var(--amber-400); color: var(--amber-400);" data-action="selectColorTag" data-arg="amber">Amber</button>
-                        <button class="color-btn" style="background: rgba(192, 132, 252, 0.2); border-color: var(--purple-400); color: var(--purple-400);" data-action="selectColorTag" data-arg="purple">Purple</button>
-                        <button class="color-btn" style="background: rgba(148, 163, 184, 0.2); border-color: var(--stealth-400); color: var(--stealth-400);" data-action="selectColorTag" data-arg="stealth">Stealth Grey</button>
-                    </div>
-                </div>
-
-                <div>
-                    <label for="edit-target-days" style="display: block; font-size: 0.75rem; font-weight: 600; color: var(--text-secondary); margin-bottom: 0.35rem;">Target Battery Life (days per charge)</label>
-                    <input type="number" id="edit-target-days" min="1" max="30" step="0.5" class="input-field">
-                </div>
-
-                <div>
-                    <label style="display: block; font-size: 0.75rem; font-weight: 600; color: var(--text-secondary); margin-bottom: 0.35rem;">Oura Connection</label>
-                    <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.75rem;">
-                        <span id="settings-auth-status" style="font-size: 0.75rem; color: var(--text-secondary);">--</span>
-                        <button id="settings-oauth-btn" data-action="startOAuthForSettingsRing" class="btn btn-secondary hidden">🔗 Connect with Oura</button>
-                    </div>
-                </div>
-
-                <div id="edit-pat-row">
-                    <label style="display: block; font-size: 0.75rem; font-weight: 600; color: var(--text-secondary); margin-bottom: 0.35rem;">Update Personal Access Token (Optional)</label>
-                    <input type="password" id="edit-pat" autocomplete="off" spellcheck="false" placeholder="Leave empty to keep current PAT" class="input-field">
-                </div>
-
-                <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 0.5rem;">
-                    <button data-action="deleteCurrentRingProfile" class="btn btn-danger">🗑️ Remove Ring Profile</button>
-                    <button data-action="saveRingSettings" class="btn btn-primary">Save Profile Changes</button>
-                </div>
-            </div>
-
-            <!-- Tab 2: Export & System -->
-            <div id="tab-export" style="display: none; flex-direction: column; gap: 1.25rem;">
-                <div style="background: #090d16; border: 1px solid var(--border-color); border-radius: 0.875rem; padding: 1rem;">
-                    <h4 style="font-size: 0.875rem; font-weight: 700; color: #fff; margin-bottom: 0.35rem;">Historical Backfill Sync</h4>
-                    <p style="font-size: 0.75rem; color: var(--text-secondary); line-height: 1.4; margin-bottom: 1rem;">
-                        Force-sync all historical battery telemetry stored in your Oura Cloud profile since the day your ring was paired.
-                    </p>
-                    <button data-action="triggerBackfill" class="btn btn-primary">
-                        🔄 Sync Full History Now
-                    </button>
-                </div>
-
-                <div style="background: #090d16; border: 1px solid var(--border-color); border-radius: 0.875rem; padding: 1rem;">
-                    <h4 style="font-size: 0.875rem; font-weight: 700; color: #fff; margin-bottom: 0.35rem;">CSV Telemetry Export</h4>
-                    <p style="font-size: 0.75rem; color: var(--text-secondary); line-height: 1.4; margin-bottom: 1rem;">
-                        Download raw battery level logs, timestamps, hardware codes, and firmware versions formatted for Excel / Home Assistant / Grafana.
-                    </p>
-                    <button data-action="exportCsvData" class="btn btn-primary">
-                        📥 Download Battery Logs CSV
-                    </button>
-                </div>
-            </div>
-        </div>
-    </div>
-
-    <script src="/static/app.js" defer></script>
+    </form>
+</dialog>
 </body>
 </html>
