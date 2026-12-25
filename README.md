@@ -14,23 +14,26 @@ A specialized, lightweight web application built to monitor, analyze, and diagno
 
 ## 📸 Screenshots
 
-| Main Dashboard & Battery Metrics | 
-| :---: | 
-| ![Dashboard Preview](docs/screenshots/dashboard.png) | 
+![Dashboard on a desktop browser](docs/screenshots/dashboard.png)
+
+| The page color follows the battery | The stack: one ring per charge | Dark mode |
+| :---: | :---: | :---: |
+| ![Low battery on a phone](docs/screenshots/phone-low.png) | ![The stack on a phone](docs/screenshots/phone-stack.png) | ![Dark mode on a phone](docs/screenshots/phone-dark.png) |
 
 ---
 
 ## ✨ Features
 
-- **⚡ Real-Time Battery State**: Displays live battery percentage, charging state (`normal`, `low`, `charging`, `full`), hardware generation, and firmware version.
-- **📉 Daily Drain Rate Line Graph (%/day)**: Dedicated Chart.js line graph plotting net daily power consumption over 7, 14, 30, or 90 days with color-coded baseline bands (Healthy <16%, Moderate Wear 16–25%, Degraded >25%) to track cell efficiency over time.
-- **⏱️ Recharge Cycle & Duration Metrics**: Computes average days between charges and average time to charge per session.
+- **⚡ A straight answer first**: "Good until Tuesday", with when it runs out and when to charge it to stay above 20%. The page turns yellow, then red as the battery drops, and green on the charger.
+- **💍 The ring is the gauge**: The drawn ring fills to the current battery level, in the color you picked. Drag it and the charge sloshes.
+- **📈 Ups and downs**: Battery level and daily use on one shared timeline, with a forecast to empty. 7, 30 or 90 days, all history, or any dates.
+- **🏗️ The stack**: Every charge adds a ring to the peg. Its width is how long that charge lasted, its color how it compared with your target. Tap one for the details, or open the full charge table.
+- **🩺 Is it wearing out?**: Compares how long a full charge lasted in the ring's first month of readings with the last 30 days.
+- **📅 Your week**: Shows which days are hardest on the battery.
+- **👨‍👩‍👧 Who's next on the charger**: With two or more rings, sorts them by which runs out first.
+- **📱 Made for phones**: Works from 360px wide, follows the system's light or dark mode, and has its own Home Screen icon.
 - **🔌 Multi-Stage Charge Merger**: Automatically consolidates multi-hour charging sessions into single unified charge events.
-- **📊 Daily Discharge Rate Analytics**: Calculates actual daily battery consumption (`%/day`) based on rolling historical sync logs.
-- **⏳ Remaining Runtime Estimator**: Accurately projects remaining battery life in hours and days before reaching 0%.
-- **🩺 Battery Cell Health Rating**: Evaluates degradation by comparing actual daily drain against nominal baselines (12-15%/day for ~7-day runtime).
-- **📈 Discharge & Recharge Curves**: Interactive Chart.js graphs displaying continuous battery level history over 7, 14, 30, or 90 days.
-- **💍 Multi-Ring Support**: Manage and monitor multiple Oura rings simultaneously with custom labels, emojis, color tags, purchase dates, and individual target runtimes.
+- **💍 Multi-Ring Support**: Manage and monitor multiple Oura rings simultaneously with their own names, emojis, colors, and battery targets.
 - **🔒 Token Encryption at Rest**: Oura Personal Access Tokens are encrypted in SQLite with Fernet (AES + HMAC) and are never returned by the API. Removing a ring erases its token.
 - **🔑 Optional Login**: Set `AUTH_PASSWORD` to protect the dashboard and API with a username and password.
 - **🚀 Automatic GitHub Release Update Checker**: Notifies you directly in the dashboard when a new release tag is published on GitHub.
@@ -130,16 +133,16 @@ Oura has **deprecated Personal Access Tokens**: new ones can no longer be create
    OURA_CLIENT_SECRET=your_client_secret
    OURA_REDIRECT_URI=http://localhost:8899/oauth/callback
    ```
-5. Restart (`docker compose up -d --build`) and click **+ Add Ring → Connect with Oura**:
+5. Restart (`docker compose up -d --build`) and click **+ → Connect with Oura**:
    - Oura opens in a **new tab**. Log in as the ring's owner and approve.
    - That tab then tries to open `localhost:8899/…` and shows an error like *"This site can't be reached"*. **That's expected.**
-   - Copy the full address from that tab (it contains `code=`), paste it into the **Finish Connecting** box on the dashboard, and click **Finish Connecting**. Do it within a few minutes.
+   - Copy the full address from that tab (it contains `code=`), paste it into the **Finish connecting** box, and click **Finish connecting**. Do it within a few minutes.
 
 Each family member's ring connects the same way, while logged in to *their* Oura account. A private browser window makes switching accounts easier.
 
 Access tokens renew automatically. If Oura ever revokes access, the dashboard shows a **Reconnect with Oura** banner.
 
-**Already using a Personal Access Token?** It keeps working for now. To move a ring to the new login before Oura switches tokens off, open **⚙️ Settings**, select the ring, and click **Switch to Oura login**. The ring keeps its history.
+**Already using a Personal Access Token?** It keeps working for now. To move a ring to the new login before Oura switches tokens off, open **Settings**, select the ring, and click **Switch to Oura login**. The ring keeps its history.
 
 ---
 
@@ -177,7 +180,7 @@ Because Oura syncs battery updates when your phone connects to the ring, the app
 - **Set `AUTH_PASSWORD`** before exposing the app beyond your own machine. Without it, anyone who can reach the port can view your battery history and add or remove rings (they still can't read your stored tokens).
 - **Use HTTPS** if you reach the app over the internet: put it behind a reverse proxy such as Caddy, Traefik or Nginx Proxy Manager. Basic auth over plain HTTP sends the password unencrypted.
 - **Back up `data/`** as a whole: it holds both the database and the generated encryption key.
-- The container runs as an unprivileged user, and the page loads no third-party scripts (Chart.js is bundled locally) under a strict Content-Security-Policy.
+- The container runs as an unprivileged user, and the page loads no third-party scripts (fonts are bundled locally) under a strict Content-Security-Policy.
 - Upgrading from v1.0.1 or earlier: stored tokens are re-encrypted automatically on first start. If you had set a custom `SECRET_KEY`, keep it set.
 
 Found a vulnerability? Please report it privately via [GitHub Security Advisories](https://github.com/cipriani14/oura-ring-battery-health-tracker/security/advisories/new) rather than a public issue.
@@ -188,7 +191,7 @@ Found a vulnerability? Please report it privately via [GitHub Security Advisorie
 
 - **Backend**: FastAPI (Python 3.11), SQLAlchemy, Uvicorn
 - **Database**: SQLite
-- **Frontend**: Jinja2 Templates, Vanilla CSS & JavaScript, Chart.js (bundled)
+- **Frontend**: Jinja2 Templates, plain CSS & JavaScript with hand-drawn SVG (no libraries, no build step). Bundled fonts: Bagel Fat One and Figtree (SIL Open Font License)
 - **Containerization**: Docker, Docker Compose
 
 ---

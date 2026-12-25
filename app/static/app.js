@@ -1,46 +1,50 @@
-/* Oura Battery Diagnostics dashboard.
- * Loaded as an external script so the page can run under a strict CSP
- * (script-src 'self'). All server/user-supplied text is escaped before it is
- * inserted as HTML.
+/* Page logic: loading data, wording, dialogs.
+ * Runs under a strict CSP (script-src 'self'). Server and user text only ever reaches the
+ * page as text nodes or attributes, never as markup.
  */
 (() => {
     "use strict";
 
-    let batteryChart = null;
-    let drainRateChart = null;
-    let activeRingId = null;
-    let currentRingsList = [];
-    let selectedNewEmoji = "💍";
-    let selectedEditEmoji = "💍";
-    let selectedColorTag = "teal";
-    let toastTimer = null;
-    let lastActivationKey = null;
-    let oauthConfig = { enabled: false, redirect_uri: "" };
-
-    const COLOR_VARS = {
-        teal: "var(--teal-400)",
-        emerald: "var(--emerald-400)",
-        rose: "var(--rose-400)",
-        amber: "var(--amber-400)",
-        purple: "var(--purple-400)",
-        stealth: "var(--stealth-400)",
-    };
+    const { tank, miniRing, historyChart, pace } = window.RB;
+    const HOUR = 3600000, DAY = 24 * HOUR;
+    const STACK_SHOWN = 8;
+    const TINTS = ["teal", "emerald", "rose", "amber", "purple", "stealth"];
 
     const $ = (id) => document.getElementById(id);
+    const isNum = (v) => typeof v === "number" && Number.isFinite(v);
+    const mean = (list) => list.reduce((a, b) => a + b, 0) / list.length;
+    const tintOf = (tag) => (TINTS.includes(tag) ? tag : "teal");
+    const plural = (n, word) => `${n} ${word}${Number(n) === 1 ? "" : "s"}`;
 
-    function escapeHtml(value) {
-        return String(value ?? "").replace(/[&<>"'`]/g, (ch) => ({
-            "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;", "`": "&#96;",
-        }[ch]));
+    const state = {
+        rings: [], ringId: null, metrics: null, charges: [], range: "30", custom: null,
+        history: [], daily: [], stackOpen: false, runKey: null, loadedKey: null,
+        oauth: { enabled: false, redirect_uri: "" },
+    };
+    let ringTank = null;
+    let toastTimer = null;
+    let loadSeq = 0;
+    let historySeq = 0;
+
+    function h(tag, props = {}, ...children) {
+        const el = document.createElement(tag);
+        for (const [k, v] of Object.entries(props)) {
+            if (k === "data") Object.assign(el.dataset, v);
+            else if (k === "vars") for (const [name, val] of Object.entries(v)) el.style.setProperty(name, val);
+            else if (k in el) el[k] = v;
+            else el.setAttribute(k, v);
+        }
+        el.append(...children.filter((c) => c !== null && c !== undefined));
+        return el;
     }
 
-    const isNum = (v) => typeof v === "number" && Number.isFinite(v);
-    const fmt = (v, fallback = "--") => (v === null || v === undefined || v === "" ? fallback : v);
-
-    async function apiFetch(url, options = {}) {
+    async function api(url, { json, ...options } = {}) {
+        if (json) {
+            options.body = JSON.stringify(json);
+            options.headers = { "Content-Type": "application/json" };
+        }
         const res = await fetch(url, { credentials: "same-origin", ...options });
-        let data = null;
-        try { data = await res.json(); } catch (_) { data = null; }
+        const data = await res.json().catch(() => null);
         if (!res.ok) {
             let detail = data && data.detail;
             if (Array.isArray(detail)) detail = detail.map((d) => d.msg).join("; ");
@@ -49,859 +53,790 @@
         return data || {};
     }
 
-    function ringQuery(base) {
-        const params = new URLSearchParams();
-        if (activeRingId) params.set("ring_id", activeRingId);
-        return { url: base, params };
-    }
+    const ringUrl = (path, params = {}) => {
+        const q = new URLSearchParams(params);
+        if (state.ringId) q.set("ring_id", state.ringId);
+        return `${path}?${q}`;
+    };
 
-    /* ------------------------------------------------------------------ */
-    /* Rings                                                               */
-    /* ------------------------------------------------------------------ */
-    async function fetchRings() {
-        try {
-            const data = await apiFetch("/api/rings");
-            currentRingsList = data.rings || [];
-            const select = $("active-ring-select");
-            const mockBanner = $("mock-banner");
-
-            if (currentRingsList.length === 0) {
-                select.innerHTML = `<option value="">No rings added</option>`;
-                mockBanner.classList.remove("hidden");
-                activeRingId = null;
-                return;
-            }
-
-            mockBanner.classList.add("hidden");
-            select.innerHTML = currentRingsList.map((r) => {
-                const lvl = isNum(r.battery_level) ? `${r.battery_level}%` : "--";
-                return `<option value="${escapeHtml(r.id)}">${escapeHtml(r.emoji || "💍")} ${escapeHtml(r.label)} (${lvl})</option>`;
-            }).join("");
-
-            const saved = parseInt(localStorage.getItem("selected_ring_id"), 10);
-            activeRingId = currentRingsList.some((r) => r.id === saved) ? saved : currentRingsList[0].id;
-            select.value = String(activeRingId);
-        } catch (e) {
-            console.error("Error fetching rings list:", e);
-        }
-    }
-
-    function selectRing(ringId) {
-        activeRingId = ringId;
-        localStorage.setItem("selected_ring_id", String(ringId));
-        $("active-ring-select").value = String(ringId);
-        refreshBatteryData();
-    }
-
-    function onRingSelectionChange() {
-        const val = parseInt($("active-ring-select").value, 10);
-        if (val) selectRing(val);
-    }
-
-    async function refreshBatteryData() {
-        checkAppVersion();
-        await fetchMetrics();
-        fetchBatteryHistory();
-        fetchDrainRateHistory();
-        fetchCharges();
-        fetchMultiRingComparison();
-    }
-
-    async function checkAppVersion() {
-        try {
-            const data = await apiFetch("/api/version");
-            if (data.current_version) $("app-version-badge").textContent = data.current_version;
-            if (data.update_available) {
-                const badge = $("update-nav-badge");
-                $("latest-ver-text").textContent = data.latest_version;
-                const url = String(data.release_url || "");
-                if (url.startsWith("https://github.com/")) badge.href = url;
-                badge.classList.remove("hidden");
-            }
-        } catch (e) {
-            console.debug("Version check notice:", e);
-        }
-    }
-
-    async function triggerBackfill() {
-        if (!activeRingId) {
-            showToast("Add a ring first to sync its history.", "error");
-            return;
-        }
-        showToast("Syncing full history from Oura Cloud...");
-        try {
-            const data = await apiFetch(`/api/rings/${encodeURIComponent(activeRingId)}/backfill`, { method: "POST" });
-            showToast(`Backfilled ${data.count || 0} historical logs!`);
-            await fetchRings();
-            refreshBatteryData();
-        } catch (e) {
-            showToast(e.message, "error");
-        }
-    }
-
-    function showToast(msg, kind = "success") {
-        const toast = $("toast-notification");
-        $("toast-message").textContent = msg;
-        toast.classList.toggle("toast-error", kind === "error");
-        toast.classList.remove("hidden");
+    function toast(message, bad = false) {
+        const el = $("toast");
+        el.textContent = message;
+        el.classList.toggle("bad", bad);
+        el.hidden = false;
         clearTimeout(toastTimer);
-        toastTimer = setTimeout(() => toast.classList.add("hidden"), 4000);
+        toastTimer = setTimeout(() => { el.hidden = true; }, bad ? 7000 : 4000);
     }
 
-    function toggleDrainTooltip(e) {
-        if (e) e.stopPropagation();
-        $("drain-tooltip-popover").classList.toggle("hidden");
+    /* ---------------------------------------------------------------- */
+    /* Dates in plain words                                              */
+    /* ---------------------------------------------------------------- */
+    const time = (d) => new Date(d).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    const date = (d) => {
+        const v = new Date(d);
+        const year = v.getFullYear() === new Date().getFullYear() ? undefined : "numeric";
+        return v.toLocaleDateString([], { month: "short", day: "numeric", year });
+    };
+    function dayDiff(d) {
+        const a = new Date(d), b = new Date();
+        a.setHours(0, 0, 0, 0);
+        b.setHours(0, 0, 0, 0);
+        return Math.round((a - b) / DAY);
     }
+    function dayName(d) {
+        const n = dayDiff(d);
+        if (n === 0) return "today";
+        if (n === 1) return "tomorrow";
+        if (n === -1) return "yesterday";
+        return Math.abs(n) < 7 ? new Date(d).toLocaleDateString([], { weekday: "long" }) : date(d);
+    }
+    // 2 am on Tuesday belongs to Monday night for anyone planning a charge.
+    const planDay = (d) => dayName(new Date(d).getHours() < 5 ? new Date(d).getTime() - 5 * HOUR : d);
+    function dayPart(d) {
+        const hr = new Date(d).getHours();
+        const part = hr < 5 ? "night" : hr < 12 ? "morning" : hr < 17 ? "afternoon" : hr < 21 ? "evening" : "night";
+        const day = planDay(d);
+        if (Math.abs(dayDiff(d)) >= 7) return day; // a plain date needs no "morning"
+        if (day === "today") return part === "night" ? "tonight" : `this ${part}`;
+        return part === "night" && day === "yesterday" ? "last night" : `${day} ${part}`;
+    }
+    const minutes = (m) => (m < 60 ? `${m} min` : `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ""}`);
+    // Daily figures are grouped by UTC day on the server, so name them in UTC too.
+    const utcDate = (iso) => new Date(`${iso}T00:00:00Z`).toLocaleDateString([], { timeZone: "UTC", weekday: "short", month: "short", day: "numeric" });
 
-    /* ------------------------------------------------------------------ */
-    /* Metrics                                                             */
-    /* ------------------------------------------------------------------ */
-    function updateRangeDropdowns(ageDays) {
-        const update = (selectId) => {
-            const select = $(selectId);
-            if (!select) return;
-            const currentVal = select.value;
-            const opts = [];
-            for (const d of [7, 14, 30, 90]) if (ageDays >= d) opts.push([String(d), `${d} Days`]);
-            if (ageDays < 365) opts.push([String(ageDays), `All History (${ageDays} Days)`]);
-            else opts.push(["365", "1 Year"], [String(ageDays), `All History (${ageDays} Days)`]);
-            opts.push(["custom", "Custom Range..."]);
+    /* ---------------------------------------------------------------- */
+    /* The answer: when does it need charging?                           */
+    /* ---------------------------------------------------------------- */
+    function outlook(m) {
+        const level = isNum(m.battery_level) ? m.battery_level : null;
+        if (level === null || !m.last_synced) {
+            return {
+                mood: "loading", title: "Waiting for a first reading", when: "No readings yet",
+                sub: "Open the Oura app with the ring nearby so it syncs. Readings usually show up here within the hour.",
+            };
+        }
+        const now = Date.now(), read = Date.parse(m.last_synced), rate = m.discharge_rate_per_day;
+        const empty = read + level / rate * DAY, left = empty - now;
+        const estimate = Math.round(level - rate * (now - read) / DAY); // what is probably left right now
+        const forecast = { from: read, level, to: empty, day: planDay(empty) };
 
-            select.innerHTML = opts.map(([v, t]) => `<option value="${escapeHtml(v)}">${escapeHtml(t)}</option>`).join("");
-            const values = opts.map(([v]) => v);
-            if (currentVal && values.includes(currentVal)) select.value = currentVal;
-            else if (values.includes("30")) select.value = "30";
-            else select.value = values[values.length - 2];
-            $(selectId === "history-days-select" ? "custom-date-picker" : "drain-custom-date-picker")
-                .classList.toggle("hidden", select.value !== "custom");
+        if (m.is_charging && now - read < 4 * HOUR) {
+            return { mood: "charging", title: "On the charger", when: "Charging now", sub: `It was at ${level}% at ${time(read)}.` };
+        }
+        if (left <= 0) {
+            return {
+                mood: "low", title: "Probably flat by now", when: "Probably flat",
+                sub: `The last reading was ${level}% on ${date(read)}. Charge the ring, then open the Oura app to sync it.`,
+            };
+        }
+        const stale = now - read > DAY ? `That reading is from ${dayName(read)}, so it’s probably near ${estimate}% by now. ` : "";
+        const runsOut = stale + (m.is_calculated
+            ? `At ${rate}% a day it runs out ${dayPart(empty)}.`
+            : `Runs out ${dayPart(empty)} at Oura’s usual ${rate}% a day. This ring’s own rate shows once there are enough readings.`);
+        if (left < 10 * HOUR) return { mood: "low", title: "Charge it now", when: "Charge now", sub: runsOut, forecast };
+        if (left < 30 * HOUR || estimate <= 25) {
+            const when = new Date().getHours() >= 17 ? "tonight" : "today";
+            return { mood: "low", title: `Charge it ${when}`, when: `Charge ${when}`, sub: runsOut, forecast };
+        }
+        const topUp = read + (level - 20) / rate * DAY;
+        return {
+            mood: estimate > 50 ? "high" : "mid", title: `Good until ${forecast.day}`, when: `Until ${forecast.day}`, forecast,
+            sub: runsOut + (topUp > now ? ` Charge it by ${dayPart(topUp)} to stay above 20%.` : ""),
         };
-        update("history-days-select");
-        update("drain-days-select");
     }
 
-    async function fetchMetrics() {
-        try {
-            const { url, params } = ringQuery("/api/battery/metrics");
-            const data = await apiFetch(`${url}?${params}`);
+    function renderHero() {
+        const m = state.metrics, o = outlook(m);
+        document.body.dataset.mood = o.mood;
+        document.querySelector('meta[name="theme-color"]').content = getComputedStyle(document.body).getPropertyValue("--field").trim();
+        $("headline").textContent = o.title;
+        $("subline").textContent = o.sub;
 
-            const level = isNum(data.battery_level) ? data.battery_level : null;
-            $("card-battery-level").textContent = fmt(level);
-            $("active-ring-emoji-tag").textContent = data.emoji || "💍";
-
-            const bar = $("card-battery-bar");
-            const alertBadge = $("low-battery-alert-badge");
-            bar.style.width = `${level ?? 0}%`;
-
-            if (level !== null && level <= 25) {
-                bar.className = "progress-fill low-battery";
-                bar.style.backgroundColor = "";
-                alertBadge.classList.remove("hidden");
-            } else {
-                bar.className = "progress-fill";
-                alertBadge.classList.add("hidden");
-                bar.style.backgroundColor = COLOR_VARS[data.color_tag] || COLOR_VARS.teal;
-            }
-
-            $("card-battery-state").textContent = data.is_charging ? "Charging ⚡" : fmt(data.battery_status, "No data yet");
-            $("card-est-days").textContent = fmt(data.est_days_remaining);
-            $("card-est-hours").textContent = isNum(data.est_hours_remaining) ? `~${data.est_hours_remaining} hours remaining` : "Waiting for battery data";
-            $("card-drain-rate").textContent = fmt(data.discharge_rate_per_day);
-
-            const target = isNum(data.target_days) ? data.target_days : 7;
-            $("card-drain-badge").innerHTML = data.is_calculated
-                ? `<span class="badge-tag tag-emerald">Measured Rate</span> <span style="color: var(--text-muted);">Target: ${escapeHtml((100 / target).toFixed(1))}%/day (${escapeHtml(target)}d)</span>`
-                : `<span class="badge-tag tag-blue">Standard Target (~7d)</span>`;
-
-            const reauth = $("reauth-banner");
-            if (data.needs_reauth) {
-                $("reauth-ring-name").textContent = `${data.emoji || "💍"} ${data.label || "this ring"}`;
-                reauth.classList.remove("hidden");
-            } else {
-                reauth.classList.add("hidden");
-            }
-
-            $("card-health-rating").textContent = fmt(data.battery_health_rating);
-            $("card-hardware").textContent = data.hardware_type || "Oura Ring";
-            $("card-firmware").textContent = data.firmware_version || "Latest";
-
-            const actRow = $("card-activation-row");
-            if (data.activation_date) {
-                $("card-activation-date").textContent = data.activation_date;
-                actRow.classList.remove("hidden");
-                // Restrict chart ranges to the ring's age. purchase_date is ISO (YYYY-MM-DD or YYYY-MM).
-                const iso = /^\d{4}-\d{2}(-\d{2})?$/.test(data.purchase_date || "") ? data.purchase_date : null;
-                const started = iso ? new Date(iso.length === 7 ? `${iso}-01T00:00:00Z` : `${iso}T00:00:00Z`) : null;
-                const key = `${data.ring_id}:${iso}`;
-                if (started && !Number.isNaN(started.getTime()) && key !== lastActivationKey) {
-                    lastActivationKey = key;
-                    const ageDays = Math.max(1, Math.ceil((Date.now() - started.getTime()) / 86400000));
-                    updateRangeDropdowns(ageDays);
-                }
-            } else {
-                actRow.classList.add("hidden");
-            }
-
-            const desc = $("health-drain-desc");
-            if (data.is_calculated) {
-                desc.innerHTML = `Ring <strong>${escapeHtml(data.emoji || "💍")} ${escapeHtml(data.label || "Ring")}</strong> averages ` +
-                    `<strong>~${escapeHtml(data.discharge_rate_per_day)}% battery drain per 24 hours</strong>, ` +
-                    `about ${escapeHtml((100 / data.discharge_rate_per_day).toFixed(1))} days per full charge.`;
-            } else {
-                desc.textContent = "Not enough discharge data yet to measure this ring's drain rate. Showing the standard ~14.3%/day reference.";
-            }
-
-            const statusEl = $("health-drain-status");
-            const rating = data.battery_health_rating;
-            statusEl.textContent = data.is_calculated ? rating : "Measuring";
-            statusEl.style.color = rating === "Degraded" ? "var(--rose-400)" : rating === "Fair" ? "var(--amber-400)" : "var(--emerald-400)";
-
-            $("card-last-sync").textContent = data.last_synced
-                ? `Synced: ${new Date(data.last_synced).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}`
-                : "Synced: never";
-        } catch (e) {
-            console.error("Error fetching battery metrics:", e);
-            showToast(`Could not load metrics: ${e.message}`, "error");
-        }
-    }
-
-    /* ------------------------------------------------------------------ */
-    /* Range selection                                                     */
-    /* ------------------------------------------------------------------ */
-    function rangeParams(selectId, startId, endId, params) {
-        const val = $(selectId).value;
-        if (val === "custom") {
-            const start = $(startId).value;
-            const end = $(endId).value;
-            if (!start || !end) return null;
-            if (end < start) {
-                showToast("End date must be after the start date.", "error");
-                return null;
-            }
-            params.set("start_date", start);
-            params.set("end_date", end);
-            return Math.max(1, Math.round((new Date(end) - new Date(start)) / 86400000) + 1);
-        }
-        params.set("days", val);
-        return parseInt(val, 10) || 30;
-    }
-
-    function onHistoryDaysChange() {
-        const custom = $("history-days-select").value === "custom";
-        $("custom-date-picker").classList.toggle("hidden", !custom);
-        if (!custom) fetchBatteryHistory();
-    }
-
-    function applyCustomDateRange() {
-        if ($("custom-start-date").value && $("custom-end-date").value) fetchBatteryHistory();
-        else showToast("Please select both a start and end date.", "error");
-    }
-
-    function onDrainDaysChange() {
-        const custom = $("drain-days-select").value === "custom";
-        $("drain-custom-date-picker").classList.toggle("hidden", !custom);
-        if (!custom) fetchDrainRateHistory();
-    }
-
-    function applyDrainCustomDateRange() {
-        if ($("drain-custom-start-date").value && $("drain-custom-end-date").value) fetchDrainRateHistory();
-        else showToast("Please select both a start and end date.", "error");
-    }
-
-    /* ------------------------------------------------------------------ */
-    /* Charts & tables                                                     */
-    /* ------------------------------------------------------------------ */
-    async function fetchBatteryHistory() {
-        const { url, params } = ringQuery("/api/battery/history");
-        const days = rangeParams("history-days-select", "custom-start-date", "custom-end-date", params);
-        if (days === null) return;
-
-        try {
-            const data = await apiFetch(`${url}?${params}`);
-            const history = data.history || [];
-            const subtext = $("chart-subtext");
-            if (!data.is_mock) {
-                subtext.innerHTML = `<span class="badge-tag tag-emerald">Live Telemetry Active</span> Loaded ${escapeHtml(history.length)} battery records.`;
-            } else {
-                subtext.textContent = "Demo data. Add a ring to see your own discharge and recharge curve.";
-            }
-
-            if (batteryChart) {
-                batteryChart.data.labels = history.map((h) => new Date(h.timestamp).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }));
-                batteryChart.data.datasets[0].data = history.map((h) => h.battery_level);
-                const ds = batteryChart.data.datasets[0];
-                ds.pointRadius = days > 7 ? 0 : 3.5;
-                ds.pointHoverRadius = days > 7 ? 5 : 6;
-                batteryChart.update();
-            }
-        } catch (e) {
-            console.error("Error fetching battery history:", e);
-        }
-    }
-
-    async function fetchDrainRateHistory() {
-        const { url, params } = ringQuery("/api/battery/drain_rate_history");
-        const days = rangeParams("drain-days-select", "drain-custom-start-date", "drain-custom-end-date", params);
-        if (days === null) return;
-
-        try {
-            const data = await apiFetch(`${url}?${params}`);
-            const daily = data.daily_drain || [];
-            if (drainRateChart) {
-                drainRateChart.data.labels = daily.map((d) => d.display_date);
-                drainRateChart.data.datasets[0].data = daily.map((d) => d.drain_rate_per_day);
-                drainRateChart.data.datasets[0].pointRadius = days > 14 ? 2.5 : 4;
-                const maxRate = Math.max(40, ...daily.map((d) => d.drain_rate_per_day || 0));
-                drainRateChart.options.scales.y.max = Math.ceil(maxRate / 10) * 10;
-                drainRateChart.update();
-            }
-        } catch (e) {
-            console.error("Error fetching drain rate history:", e);
-        }
-    }
-
-    async function fetchCharges() {
-        const { url, params } = ringQuery("/api/battery/charges");
-        try {
-            const data = await apiFetch(`${url}?${params}`);
-            const charges = data.charges || [];
-            const tbody = $("charge-history-tbody");
-
-            $("stat-avg-interval").textContent = fmt(data.avg_charge_interval_days);
-            $("stat-avg-duration").textContent = fmt(data.avg_charge_duration_minutes);
-
-            if (charges.length === 0) {
-                const msg = data.is_mock
-                    ? "No charging cycles logged yet."
-                    : "No charge cycles recorded yet. Charge your ring and sync the Oura app to log charging duration and speed (%/hr).";
-                tbody.innerHTML = `<tr><td colspan="6" style="text-align: center; color: var(--text-muted); padding: 1.5rem;">${escapeHtml(msg)}</td></tr>`;
-                return;
-            }
-
-            const dtFmt = { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" };
-            tbody.innerHTML = charges.map((c) => {
-                const startStr = new Date(c.start_time).toLocaleString([], dtFmt);
-                const endStr = c.end_time ? new Date(c.end_time).toLocaleString([], dtFmt) : "In Progress";
-                const speedStr = c.charge_speed_pct_per_hr ? `+${c.charge_speed_pct_per_hr}%/hr` : "--";
-                return `
-                    <tr>
-                        <td style="font-family: monospace;">${escapeHtml(startStr)}</td>
-                        <td style="font-family: monospace;">${escapeHtml(endStr)}</td>
-                        <td><span class="badge-tag tag-rose">${escapeHtml(c.start_level)}%</span></td>
-                        <td><span class="badge-tag tag-emerald">${escapeHtml(fmt(c.end_level))}%</span></td>
-                        <td style="font-weight: 600;">${escapeHtml(fmt(c.duration_minutes))} mins</td>
-                        <td style="font-weight: 700; color: var(--amber-400);">${escapeHtml(speedStr)}</td>
-                    </tr>`;
-            }).join("");
-        } catch (e) {
-            console.error("Error fetching charge events:", e);
-        }
-    }
-
-    async function fetchMultiRingComparison() {
-        const card = $("comparison-card");
-        if (currentRingsList.length < 2) {
-            card.classList.add("hidden");
-            return;
-        }
-        try {
-            const data = await apiFetch("/api/rings/comparison");
-            const rows = data.comparison || [];
-            $("comparison-tbody").innerHTML = rows.map((r) => {
-                const active = r.ring_id === activeRingId ? ' style="background: rgba(45, 212, 191, 0.06);"' : "";
-                const synced = r.last_synced ? new Date(r.last_synced).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "never";
-                const rate = r.is_calculated ? `${r.discharge_rate_per_day}%/day` : "measuring";
-                return `
-                    <tr${active} data-ring-id="${escapeHtml(r.ring_id)}" class="comparison-row">
-                        <td><strong>${escapeHtml(r.emoji)} ${escapeHtml(r.label)}</strong><br><span style="color: var(--text-muted);">${escapeHtml(r.hardware_type)}</span></td>
-                        <td>${isNum(r.battery_level) ? escapeHtml(r.battery_level) + "%" : "--"}${r.is_charging ? " ⚡" : ""}</td>
-                        <td>${escapeHtml(rate)}</td>
-                        <td>${isNum(r.est_days_remaining) ? escapeHtml(r.est_days_remaining) + " days" : "--"}</td>
-                        <td>${escapeHtml(r.battery_health_rating)}</td>
-                        <td style="font-family: monospace;">${escapeHtml(synced)}</td>
-                    </tr>`;
-            }).join("");
-            card.classList.remove("hidden");
-        } catch (e) {
-            console.error("Error fetching ring comparison:", e);
-        }
-    }
-
-    function initCharts() {
-        if (typeof Chart === "undefined") {
-            console.warn("Chart.js failed to load; charts disabled.");
-            return;
-        }
-        const ctx = $("batteryCurveChart").getContext("2d");
-        const gradient = ctx.createLinearGradient(0, 0, 0, 300);
-        gradient.addColorStop(0, "rgba(45, 212, 191, 0.35)");
-        gradient.addColorStop(1, "rgba(45, 212, 191, 0.0)");
-
-        batteryChart = new Chart(ctx, {
-            type: "line",
-            data: {
-                labels: [],
-                datasets: [{
-                    label: "Battery Level (%)",
-                    data: [],
-                    borderColor: "#2dd4bf",
-                    borderWidth: 2,
-                    backgroundColor: gradient,
-                    fill: true,
-                    cubicInterpolationMode: "monotone",
-                    pointRadius: 3.5,
-                    pointHoverRadius: 6,
-                    pointBackgroundColor: "#2dd4bf",
-                }],
-            },
-            options: {
-                responsive: true,
-                maintainAspectRatio: false,
-                interaction: { mode: "index", intersect: false },
-                plugins: { legend: { display: false } },
-                scales: {
-                    y: { min: 0, max: 100, grid: { color: "#1e293b" }, ticks: { color: "#94a3b8", callback: (v) => `${v}%` } },
-                    x: { grid: { color: "#0f172a" }, ticks: { color: "#94a3b8", maxTicksLimit: 12, autoSkip: true } },
-                },
-            },
+        const level = isNum(m.battery_level) ? m.battery_level : null;
+        const read = m.last_synced;
+        const caption = !read ? "" : dayDiff(read) === 0 ? `at ${time(read)}` : dayDiff(read) === -1 ? "yesterday" : `on ${date(read)}`;
+        ringTank.set({
+            level, tint: tintOf(m.color_tag), charging: o.mood === "charging", caption,
+            label: level === null ? "No battery reading yet" : `Battery at ${level}%, read ${caption}`,
         });
 
-        const drainCtx = $("drainRateLineChart").getContext("2d");
-        const drainGradient = drainCtx.createLinearGradient(0, 0, 0, 250);
-        drainGradient.addColorStop(0, "rgba(96, 165, 250, 0.35)");
-        drainGradient.addColorStop(1, "rgba(96, 165, 250, 0.0)");
+        const rate = m.discharge_rate_per_day;
+        $("fact-drain").textContent = `${rate}%`;
+        $("fact-drain-note").textContent = m.is_calculated ? "measured recently" : "Oura’s usual rate";
+        $("fact-life").textContent = plural((100 / rate).toFixed(1), "day");
+        $("fact-life-note").textContent = `your target is ${isNum(m.target_days) ? m.target_days : 7}`;
+        $("fact-gap").textContent = isNum(m.avg_charge_interval_days) ? plural(m.avg_charge_interval_days, "day") : "–";
+        $("fact-charge").textContent = isNum(m.avg_charge_duration_minutes) ? minutes(m.avg_charge_duration_minutes) : "–";
 
-        drainRateChart = new Chart(drainCtx, {
-            type: "line",
-            data: {
-                labels: [],
-                datasets: [{
-                    label: "Drain Rate (%/Day)",
-                    data: [],
-                    borderColor: "#60a5fa",
-                    borderWidth: 2.5,
-                    backgroundColor: drainGradient,
-                    fill: true,
-                    tension: 0.35,
-                    spanGaps: true,
-                    pointRadius: 4,
-                    pointHoverRadius: 7,
-                    pointBackgroundColor: (c) => {
-                        const v = c.raw;
-                        if (!isNum(v)) return "#60a5fa";
-                        return v > 25 ? "#f87171" : v > 16 ? "#fbbf24" : "#34d399";
-                    },
-                }],
-            },
-            options: {
-                responsive: true,
-                maintainAspectRatio: false,
-                plugins: {
-                    legend: { display: false },
-                    tooltip: {
-                        callbacks: {
-                            label: (context) => {
-                                const val = context.parsed.y;
-                                if (!isNum(val)) return "No discharge data for this day";
-                                return `Daily Drain Rate: ${val}% / day (~${(100 / val).toFixed(1)}d total runtime)`;
-                            },
-                        },
-                    },
-                },
-                scales: {
-                    y: { min: 0, max: 40, grid: { color: "#1e293b" }, ticks: { color: "#94a3b8", callback: (v) => `${v}%/d` } },
-                    x: { grid: { color: "#0f172a" }, ticks: { color: "#94a3b8", maxTicksLimit: 15, autoSkip: true } },
-                },
-            },
+        const btn = $("notice-btn");
+        $("notice").hidden = !(m.is_mock || m.needs_reauth);
+        if (m.is_mock) {
+            $("notice-text").textContent = "This is a pretend ring. Connect yours to see real numbers.";
+            btn.textContent = "Add your ring";
+            btn.dataset.action = "openAdd";
+        } else if (m.needs_reauth) {
+            $("notice-text").textContent = `Oura has stopped sharing data for ${m.label || "this ring"}. Reconnect to keep new readings coming.`;
+            btn.textContent = "Reconnect with Oura";
+            btn.dataset.action = "reconnect";
+        }
+
+        $("ring-hardware").textContent = m.hardware_type || "Oura Ring";
+        $("ring-firmware").textContent = m.firmware_version || "–";
+        $("ring-since").textContent = m.activation_date || "–";
+        $("ring-rating").textContent = m.battery_health_rating || "–";
+    }
+
+    /* ---------------------------------------------------------------- */
+    /* Rings                                                             */
+    /* ---------------------------------------------------------------- */
+    async function loadRings() {
+        state.rings = (await api("/api/rings")).rings || [];
+        const saved = parseInt(localStorage.getItem("selected_ring_id"), 10);
+        state.ringId = state.rings.some((r) => r.id === saved) ? saved : state.rings[0]?.id ?? null;
+        renderSwitcher();
+    }
+
+    function renderSwitcher() {
+        const add = h("button", { type: "button", data: { action: "openAdd" }, "aria-label": "Add a ring" });
+        add.append(document.querySelector("#add-icon").content.cloneNode(true));
+        if (!state.rings.length) add.append(h("span", {}, "Add a ring"));
+        $("ring-switcher").replaceChildren(...state.rings.map((r) => h("button",
+            { type: "button", "aria-pressed": String(r.id === state.ringId), data: { action: "pickRing", arg: r.id } },
+            h("span", { "aria-hidden": "true" }, r.emoji || "💍"),
+            h("span", {}, r.label),
+            isNum(r.battery_level) ? h("span", { className: "level" }, `${r.battery_level}%`) : null)), add);
+        const nav = $("ring-switcher"), on = nav.querySelector('[aria-pressed="true"]');
+        if (on && (on.offsetLeft < nav.offsetLeft + nav.scrollLeft || on.offsetLeft + on.offsetWidth > nav.offsetLeft + nav.scrollLeft + nav.clientWidth)) {
+            nav.scrollLeft = on.offsetLeft - nav.offsetLeft - 4;
+        }
+    }
+
+    function pickRing(id) {
+        state.ringId = Number(id);
+        state.runKey = null;
+        state.stackOpen = false;
+        localStorage.setItem("selected_ring_id", String(id));
+        renderSwitcher();
+        loadRing();
+    }
+
+    async function renderFamily() {
+        $("family").hidden = state.rings.length < 2;
+        if (state.rings.length < 2) return;
+        const rows = ((await api("/api/rings/comparison")).comparison || []).map((r) => {
+            const o = outlook(r);
+            const order = o.forecast ? o.forecast.to : o.when === "Probably flat" ? 0 : Number.MAX_VALUE;
+            return { r, o, order };
+        }).sort((a, b) => a.order - b.order);
+        $("family-list").replaceChildren(...rows.map(({ r, o }) => h("li", {},
+            h("button", { type: "button", data: { action: "pickRing", arg: r.ring_id, scroll: "1" } },
+                miniRing(r.battery_level, tintOf(r.color_tag), isNum(r.battery_level) ? String(r.battery_level) : "?"),
+                h("span", {},
+                    h("strong", {}, `${r.emoji} ${r.label}`),
+                    h("span", { className: "when" }, o.when),
+                    h("span", { className: "small" }, r.is_calculated ? `Uses ${r.discharge_rate_per_day}% a day` : "Still measuring daily use"))))));
+    }
+
+    /* ---------------------------------------------------------------- */
+    /* Ups and downs                                                     */
+    /* ---------------------------------------------------------------- */
+    function ringAgeDays() {
+        const iso = state.metrics?.purchase_date || "";
+        const start = Date.parse(iso.length === 7 ? `${iso}-01` : iso);
+        return Number.isNaN(start) ? null : Math.max(1, Math.ceil((Date.now() - start) / DAY));
+    }
+
+    function renderRanges() {
+        const age = ringAgeDays() ?? 3650;
+        const options = [["7", "7d", "7 days"], ["30", "30d", "30 days"], ["90", "90d", "90 days"]].filter(([d]) => Number(d) < age);
+        options.push(["all", "All", "All history"], ["custom", "Dates", "Pick dates"]);
+        if (!options.some(([v]) => v === state.range)) state.range = "all";
+        $("ranges").replaceChildren(...options.map(([v, text, name]) =>
+            h("button", { type: "button", "aria-label": name, "aria-pressed": String(v === state.range), data: { action: "pickRange", arg: v } }, text)));
+        $("custom-range").hidden = state.range !== "custom";
+    }
+
+    function pickRange(range) {
+        state.range = range;
+        renderRanges();
+        if (range !== "custom") return loadHistory();
+        if (!$("range-end").value) {
+            const iso = (t) => new Date(t - new Date(t).getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+            $("range-end").value = iso(Date.now());
+            $("range-start").value = iso(Date.now() - 13 * DAY);
+        }
+        return showCustomRange();
+    }
+
+    function showCustomRange() {
+        const start = $("range-start").value, end = $("range-end").value;
+        if (end < start) return toast("The end date is before the start date.", true);
+        state.custom = { start_date: start, end_date: end };
+        return loadHistory();
+    }
+
+    async function loadHistory() {
+        const seq = historySeq += 1;
+        const params = state.range === "custom" ? state.custom
+            : { days: state.range === "all" ? Math.min(3650, ringAgeDays() ?? 3650) : state.range };
+        $("history-chart").classList.add("loading");
+        try {
+            const [levels, drain] = await Promise.all([
+                api(ringUrl("/api/battery/history", params)), api(ringUrl("/api/battery/drain_rate_history", params))]);
+            if (seq !== historySeq) return;
+            state.history = (levels.history || []).map((p) => ({ t: Date.parse(p.timestamp), level: p.battery_level }));
+            state.daily = drain.daily_drain || [];
+            renderHistory();
+        } catch (e) {
+            toast(`Could not load the history: ${e.message}`, true);
+        } finally {
+            if (seq === historySeq) $("history-chart").classList.remove("loading");
+        }
+    }
+
+    function drawChart() {
+        const last = state.history[state.history.length - 1];
+        const forecast = outlook(state.metrics).forecast;
+        historyChart($("history-chart"), {
+            history: state.history, daily: state.daily, target: state.metrics.target_days,
+            forecast: forecast && last && Math.abs(last.t - forecast.from) < HOUR ? forecast : null,
         });
     }
 
-    /* ------------------------------------------------------------------ */
-    /* Modals & settings                                                   */
-    /* ------------------------------------------------------------------ */
-    function markActive(gridSelector, attrValue) {
-        document.querySelectorAll(`${gridSelector} [data-arg]`).forEach((b) => {
-            b.classList.toggle("active", b.dataset.arg === attrValue);
+    function renderHistory() {
+        drawChart();
+        const rated = state.daily.filter((d) => isNum(d.drain_rate_per_day));
+        const top = rated.reduce((a, b) => (a && a.drain_rate_per_day >= b.drain_rate_per_day ? a : b), null);
+        $("history-sub").textContent = rated.length > 1
+            ? `${mean(rated.map((d) => d.drain_rate_per_day)).toFixed(1)}% a day on average. The hungriest was ${utcDate(top.date)}, at ${top.drain_rate_per_day}%.`
+            : "Battery level, and how much each day used.";
+        $("drain-tbody").replaceChildren(...[...state.daily].reverse().map((d) => h("tr", {},
+            h("td", {}, utcDate(d.date)),
+            h("td", {}, isNum(d.drain_rate_per_day) ? `${d.drain_rate_per_day}%` : "No data"),
+            h("td", {}, isNum(d.est_days_runtime) ? plural(d.est_days_runtime, "day") : "–"))));
+    }
+
+    /* ---------------------------------------------------------------- */
+    /* The stack: one ring per charge                                    */
+    /* ---------------------------------------------------------------- */
+    function buildRuns() {
+        const events = [...state.charges].reverse(); // oldest first
+        const m = state.metrics;
+        const runs = [];
+        events.forEach((c, i) => {
+            const next = events[i + 1], from = Date.parse(c.end_time || c.start_time);
+            const startLevel = c.end_level ?? c.start_level;
+            let to, endLevel;
+            if (next) {
+                to = Date.parse(next.start_time);
+                endLevel = next.start_level;
+            } else if (m.last_synced && isNum(m.battery_level) && !m.is_charging) {
+                to = Date.parse(m.last_synced);
+                endLevel = m.battery_level;
+            }
+            const days = (to - from) / DAY, used = startLevel - endLevel;
+            if (!(days > 0)) return;
+            // Under 5% used is too little to judge a pace from.
+            runs.push({ key: String(c.id), from, to, days, startLevel, endLevel, next, current: !next, life: used >= 5 ? days / used * 100 : null });
         });
+        return runs;
     }
 
-    function selectNewEmoji(emoji) {
-        selectedNewEmoji = emoji;
-        markActive("#new-ring-emoji-grid", emoji);
-    }
+    const runDays = (r) => (r.days < 0.95 ? `${Math.max(1, Math.round(r.days * 24))} h` : plural(r.days.toFixed(1), "day"));
 
-    function selectEditEmoji(emoji) {
-        selectedEditEmoji = emoji;
-        markActive("#edit-ring-emoji-grid", emoji);
-    }
+    function renderStack(animate) {
+        const runs = buildRuns().reverse(); // newest on top
+        const list = $("stack"), more = $("stack-more");
+        const done = runs.filter((r) => !r.current);
+        const best = done.length > 1 ? done.reduce((a, b) => (b.days > a.days ? b : a)) : null;
 
-    function selectColorTag(color) {
-        selectedColorTag = COLOR_VARS[color] ? color : "teal";
-        markActive("#edit-ring-color-grid", selectedColorTag);
-    }
-
-    function openModal(id) {
-        $(id).classList.remove("hidden");
-        const first = $(id).querySelector("input, select, button");
-        if (first) first.focus();
-    }
-
-    function openAddRingModal() {
-        $("modal-error").classList.add("hidden");
-        openModal("addRingModal");
-    }
-    function closeAddRingModal() { $("addRingModal").classList.add("hidden"); }
-
-    function openSettingsModal() {
-        populateSettingsRingSelect();
-        openModal("settingsModal");
-    }
-    function closeSettingsModal() { $("settingsModal").classList.add("hidden"); }
-
-    function switchSettingsTab(tab) {
-        const btns = document.querySelectorAll(".settings-tab-btn");
-        btns.forEach((b) => b.classList.toggle("active", b.dataset.arg === tab));
-        $("tab-profiles").style.display = tab === "profiles" ? "flex" : "none";
-        $("tab-export").style.display = tab === "profiles" ? "none" : "flex";
-    }
-
-    function populateSettingsRingSelect() {
-        const select = $("settings-ring-select");
-        const hasRings = currentRingsList.length > 0;
-        select.innerHTML = hasRings
-            ? currentRingsList.map((r) => `<option value="${escapeHtml(r.id)}">${escapeHtml(r.emoji || "💍")} ${escapeHtml(r.label)}</option>`).join("")
-            : `<option value="">No rings registered</option>`;
-        document.querySelectorAll("#tab-profiles input, #tab-profiles button").forEach((el) => { el.disabled = !hasRings; });
-        if (activeRingId) select.value = String(activeRingId);
-        loadSettingsForSelectedRing();
-    }
-
-    function loadSettingsForSelectedRing() {
-        const ringId = parseInt($("settings-ring-select").value, 10);
-        const ring = currentRingsList.find((r) => r.id === ringId);
-        if (!ring) return;
-        $("edit-ring-label").value = ring.label || "";
-        $("edit-target-days").value = ring.target_days || 7;
-        $("edit-pat").value = "";
-        const status = $("settings-auth-status");
-        const oauthBtn = $("settings-oauth-btn");
-        if (ring.auth_type === "oauth") {
-            status.textContent = ring.needs_reauth ? "⚠️ Oura login expired. Reconnect needed." : "✅ Connected with Oura login (OAuth)";
-            oauthBtn.textContent = "🔗 Reconnect with Oura";
+        list.classList.toggle("drop", Boolean(animate));
+        if (runs.length) {
+            const longest = Math.max(...runs.map((r) => r.days));
+            const shown = state.stackOpen ? runs : runs.slice(0, STACK_SHOWN);
+            if (!shown.some((r) => r.key === state.runKey)) state.runKey = shown[0].key;
+            list.style.setProperty("--n", shown.length);
+            list.replaceChildren(...shown.map((r, i) => h("li", { vars: { "--i": i } },
+                h("button", {
+                    type: "button", className: r.current ? "band now" : "band", "aria-pressed": String(r.key === state.runKey),
+                    data: { action: "pickRun", arg: r.key, pace: pace(r.life, state.metrics.target_days) },
+                    vars: { "--w": `${Math.max(18, r.days / longest * 100)}%` },
+                    "aria-label": `${runDays(r)}, from ${date(r.from)}${r.current ? ", still going" : ""}`,
+                }, h("span", {}, r.days < 0.95 || r.days / longest > 0.34 ? runDays(r) : r.days.toFixed(1))))));
+            renderRun(runs.find((r) => r.key === state.runKey), best);
         } else {
-            status.textContent = "Personal Access Token (deprecated by Oura)";
-            oauthBtn.textContent = "🔗 Switch to Oura login";
+            list.replaceChildren();
+            $("run-detail").replaceChildren(h("p", { className: "when" }, "The peg is empty. Your first ring lands after the next charge."));
         }
-        oauthBtn.classList.toggle("hidden", !oauthConfig.enabled);
-        oauthBtn.disabled = false;
-        // Rings on the Oura login don't use a PAT; hide the field to avoid confusion.
-        $("edit-pat-row").classList.toggle("hidden", ring.auth_type === "oauth");
-        selectEditEmoji(ring.emoji || "💍");
-        selectColorTag(ring.color_tag || "teal");
+        more.hidden = runs.length <= STACK_SHOWN;
+        more.textContent = state.stackOpen ? "Show fewer" : `Show all ${runs.length}`;
+        renderRecords(done, best);
+        renderChargeTable();
     }
 
-    async function saveRingSettings() {
-        const ringId = $("settings-ring-select").value;
-        if (!ringId) return;
-        const label = $("edit-ring-label").value.trim();
-        const pat = $("edit-pat").value.trim();
-        const targetDays = parseFloat($("edit-target-days").value);
-
-        try {
-            await apiFetch(`/api/rings/${encodeURIComponent(ringId)}`, {
-                method: "PUT",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                    label,
-                    emoji: selectedEditEmoji,
-                    color_tag: selectedColorTag,
-                    target_days: Number.isFinite(targetDays) ? targetDays : undefined,
-                    pat: pat || undefined,
-                }),
-            });
-            $("edit-pat").value = "";
-            closeSettingsModal();
-            showToast(`Updated '${label}' profile!`);
-            await fetchRings();
-            refreshBatteryData();
-        } catch (e) {
-            showToast(e.message, "error");
+    function renderRun(r, best) {
+        const lines = [
+            h("p", { className: "when" }, r.current ? `Off the charger since ${dayPart(r.from)}` : `${date(r.from)} to ${date(r.to)}`),
+            h("p", {}, (r.current ? `Down from ${r.startLevel}% to ${r.endLevel}% so far.` : `Went from ${r.startLevel}% down to ${r.endLevel}%.`)
+                + (r.life ? ` At that pace a full charge lasts ${plural(r.life.toFixed(1), "day")}.` : " Not enough used to judge the pace.")),
+        ];
+        if (r.next && r.next.duration_minutes && isNum(r.next.end_level)) {
+            lines.push(h("p", {}, `Then ${minutes(r.next.duration_minutes)} on the charger got it back to ${r.next.end_level}%.`));
         }
+        $("run-detail").replaceChildren(
+            h("div", { className: "big" }, runDays(r), best && r.key === best.key ? h("span", { className: "best" }, "Longest yet") : null), ...lines);
     }
 
-    async function deleteCurrentRingProfile() {
-        const ringId = parseInt($("settings-ring-select").value, 10);
-        const ring = currentRingsList.find((r) => r.id === ringId);
-        if (!ring) return;
-        if (!confirm(`Remove '${ring.label}'? Its stored access token will be deleted.`)) return;
-
-        try {
-            await apiFetch(`/api/rings/${encodeURIComponent(ringId)}`, { method: "DELETE" });
-            closeSettingsModal();
-            showToast(`Removed '${ring.label}' profile.`);
-            activeRingId = null;
-            localStorage.removeItem("selected_ring_id");
-            await fetchRings();
-            refreshBatteryData();
-        } catch (e) {
-            showToast(e.message, "error");
+    function renderRecords(done, best) {
+        const out = [];
+        const add = (name, value, note) => out.push(h("div", {}, h("dt", {}, name), h("dd", {}, value), h("dd", { className: "note" }, note)));
+        if (best) add("Longest stretch", runDays(best), `from ${date(best.from)}`);
+        const real = state.charges.filter((c) => c.charge_speed_pct_per_hr > 0 && c.end_level - c.start_level >= 20);
+        if (real.length > 1) {
+            const c = real.reduce((a, b) => (b.charge_speed_pct_per_hr > a.charge_speed_pct_per_hr ? b : a));
+            add("Fastest charge", `${Math.round(c.charge_speed_pct_per_hr)}% an hour`, `on ${date(c.start_time)}`);
         }
+        if (done.length > 1) {
+            const low = done.reduce((a, b) => (b.endLevel < a.endLevel ? b : a));
+            add("Closest call", `${low.endLevel}% left`, `on ${date(low.to)}`);
+        }
+        $("records").replaceChildren(...out);
     }
 
-    function exportCsvData() {
-        const params = new URLSearchParams();
-        if (activeRingId) params.set("ring_id", activeRingId);
-        window.location.href = `/api/export/csv?${params}`;
+    function renderChargeTable() {
+        const rows = state.charges.map((c) => h("tr", {},
+            h("td", {}, `${date(c.start_time)}, ${time(c.start_time)}`),
+            h("td", {}, `${c.start_level}%`),
+            h("td", {}, isNum(c.end_level) ? `${c.end_level}%` : "–"),
+            h("td", {}, c.duration_minutes ? minutes(c.duration_minutes) : "–"),
+            h("td", {}, c.charge_speed_pct_per_hr ? `${c.charge_speed_pct_per_hr}%/h` : "–")));
+        $("charges-tbody").replaceChildren(...(rows.length ? rows : [h("tr", {}, h("td", { colSpan: 5 }, "No charges recorded yet."))]));
     }
 
-    async function saveNewRing() {
-        const labelInput = $("ring-label-input");
-        const patInput = $("pat-input");
-        const btn = $("save-ring-btn");
-        const errorBox = $("modal-error");
-        const errorText = $("modal-error-text");
+    /* ---------------------------------------------------------------- */
+    /* Aging and  weekly rhythm (always from the full history)           */
+    /* ---------------------------------------------------------------- */
+    async function loadLongView(seq) {
+        const data = await api(ringUrl("/api/battery/drain_rate_history", { days: 3650 }));
+        if (seq !== loadSeq) return;
+        const days = (data.daily_drain || []).filter((d) => isNum(d.drain_rate_per_day))
+            .map((d) => ({ t: Date.parse(`${d.date}T00:00:00Z`), rate: d.drain_rate_per_day }));
+        renderAge(days);
+        renderWeek(days);
+    }
 
-        const label = labelInput.value.trim() || "Oura Ring";
-        const pat = patInput.value.trim();
-        if (!pat) {
-            errorText.textContent = "Please enter a valid Oura Personal Access Token.";
-            errorBox.classList.remove("hidden");
+    function renderAge(days) {
+        const title = $("age-title"), text = $("age-text"), bars = $("age-bars");
+        const bar = (name, life, longest) => h("div", {}, h("p", {}, name),
+            h("div", { className: "band", data: { pace: pace(life, state.metrics.target_days) }, vars: { "--w": `${life / longest * 100}%` } }, h("span", {}, plural(life.toFixed(1), "day"))));
+        const lifeOf = (list) => 100 / mean(list.map((d) => d.rate));
+        const first = days[0]?.t, last = days[days.length - 1]?.t;
+        const early = days.filter((d) => d.t < first + 30 * DAY), late = days.filter((d) => d.t > last - 30 * DAY);
+
+        if (!days.length || last - first < 60 * DAY || early.length < 10 || late.length < 10) {
+            const target = state.metrics.target_days || 7;
+            title.textContent = "Too soon to say if it’s aging";
+            text.textContent = "After 60 days of readings, this compares the ring’s first month with its latest.";
+            const life = days.length ? lifeOf(late) : null, longest = Math.max(target, life || 0);
+            bars.replaceChildren(...(life ? [bar("A full charge lasts, so far", life, longest)] : []), bar("Your target", target, longest));
             return;
         }
+        const was = lifeOf(early), is = lifeOf(late), change = Math.round((is / was - 1) * 100);
+        const since = new Date(first).toLocaleDateString([], { month: "long", year: "numeric", timeZone: "UTC" });
+        title.textContent = change > 5 ? "Better than it started" : change >= -5 ? "Holding up nicely" : change >= -15 ? "Showing a little age" : "It’s losing stamina";
+        text.textContent = Math.abs(change) <= 1
+            ? `A full charge lasts as long as it did in the first month of readings (${since}).`
+            : `A full charge lasts ${Math.abs(change)}% ${change < 0 ? "less" : "longer"} than in the first month of readings (${since}).`;
+        bars.replaceChildren(bar("First 30 days", was, Math.max(was, is)), bar("Last 30 days", is, Math.max(was, is)));
+    }
 
-        errorBox.classList.add("hidden");
-        btn.disabled = true;
-        btn.textContent = "Validating & syncing history...";
+    function renderWeek(days) {
+        const recent = days.filter((d) => d.t > Date.now() - 91 * DAY);
+        const week = [1, 2, 3, 4, 5, 6, 0].map((n) => {
+            const rates = recent.filter((d) => new Date(d.t).getUTCDay() === n).map((d) => d.rate);
+            const name = (weekday) => new Date(Date.UTC(2024, 0, 7 + n)).toLocaleDateString([], { weekday, timeZone: "UTC" }); // Jan 7, 2024 was a Sunday
+            return { short: name("short"), long: name("long"), rate: rates.length >= 2 ? mean(rates) : null };
+        });
+        const ready = week.every((d) => d.rate !== null);
+        $("week-bars").hidden = !ready;
+        $("week-title").textContent = "Your week";
+        if (!ready) {
+            $("week-text").textContent = "After a couple of full weeks, you’ll see which days are hardest on the battery.";
+            return;
+        }
+        const top = week.reduce((a, b) => (b.rate > a.rate ? b : a)), low = week.reduce((a, b) => (b.rate < a.rate ? b : a));
+        const uneven = top.rate / low.rate > 1.1;
+        if (uneven) $("week-title").textContent = `${top.long}s eat the most`;
+        $("week-text").textContent = uneven
+            ? `They use ${Math.round((top.rate / low.rate - 1) * 100)}% more battery than ${low.long}s. Average % used per day, last three months.`
+            : "Every day of the week uses about the same. Average % used per day, last three months.";
+        $("week-bars").replaceChildren(...week.map((d) => h("div",
+            { className: uneven && d === top ? "top-day" : "", vars: { "--h": d.rate / top.rate } },
+            h("b", {}, d.rate.toFixed(1)), h("i"), d.short)));
+    }
 
+    /* ---------------------------------------------------------------- */
+    /* Loading                                                           */
+    /* ---------------------------------------------------------------- */
+    async function loadRing() {
+        const seq = loadSeq += 1;
         try {
-            const data = await apiFetch("/api/rings", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ label, emoji: selectedNewEmoji, pat }),
-            });
-            labelInput.value = "";
-            patInput.value = "";
-            closeAddRingModal();
-            showToast(`Registered '${label}' with full historical backfill!`);
-            await fetchRings();
-            if (data.ring && data.ring.id) selectRing(data.ring.id);
-            else refreshBatteryData();
+            const metrics = await api(ringUrl("/api/battery/metrics"));
+            if (seq !== loadSeq) return;
+            state.metrics = metrics;
+            renderHero();
+            renderFamily().catch((e) => console.error("Ring comparison:", e));
+
+            // The rest only changes when a new reading arrives or another ring is picked.
+            const key = [metrics.ring_id, metrics.last_synced, metrics.target_days, metrics.purchase_date].join("|");
+            if (key === state.loadedKey) return;
+            const switched = state.loadedKey?.split("|")[0] !== key.split("|")[0];
+            state.loadedKey = key;
+            renderRanges();
+            const [charges] = await Promise.all([api(ringUrl("/api/battery/charges")), loadHistory(), loadLongView(seq)]);
+            if (seq !== loadSeq) return;
+            state.charges = charges.charges || [];
+            renderStack(false);
+            if (switched) dropWhenSeen();
         } catch (e) {
-            errorText.textContent = e.message || "Could not register ring.";
-            errorBox.classList.remove("hidden");
+            if (seq !== loadSeq) return;
+            state.loadedKey = null;
+            if (!state.metrics) {
+                $("headline").textContent = "Can’t reach the tracker";
+                $("subline").textContent = "Trying again in a minute.";
+            }
+            toast(`Could not load this ring: ${e.message}`, true);
+        }
+    }
+
+    // Drop the rings onto the peg the first time it scrolls into view.
+    let dropWatch = null;
+    function dropWhenSeen() {
+        dropWatch?.disconnect();
+        dropWatch = new IntersectionObserver((entries, watch) => {
+            if (!entries.some((e) => e.isIntersecting)) return;
+            watch.disconnect();
+            renderStack(true);
+        }, { threshold: 0.35 });
+        dropWatch.observe($("stack"));
+    }
+
+    async function refresh() {
+        try {
+            await loadRings();
+        } catch (e) {
+            console.error("Rings:", e);
+        }
+        await loadRing();
+    }
+
+    async function syncHistory() {
+        if (!state.ringId) { openAdd(); return; }
+        const btn = $("sync-btn");
+        btn.disabled = true;
+        btn.classList.add("busy");
+        try {
+            const { count } = await api(`/api/rings/${state.ringId}/backfill`, { method: "POST" });
+            toast(count ? `Synced ${plural(count, "new reading")}.` : "No new readings.");
+            await refresh();
+        } catch (e) {
+            toast(e.message, true);
         } finally {
             btn.disabled = false;
-            btn.textContent = "Save with Token";
+            btn.classList.remove("busy");
         }
     }
 
-    /* ------------------------------------------------------------------ */
-    /* Oura OAuth ("Connect with Oura")                                    */
-    /* ------------------------------------------------------------------ */
-    async function loadOAuthConfig() {
+    async function checkVersion() {
+        const v = await api("/api/version");
+        const url = String(v.release_url || "");
+        if (v.update_available && url.startsWith("https://github.com/")) {
+            $("update-link").href = url;
+            $("update-link").textContent = `Update to ${v.latest_version}`;
+            $("update-link").hidden = false;
+        }
+    }
+
+    /* ---------------------------------------------------------------- */
+    /* Dialogs                                                           */
+    /* ---------------------------------------------------------------- */
+    const closeDialogs = () => document.querySelectorAll("dialog[open]").forEach((d) => d.close());
+    function openDialog(id) {
+        closeDialogs();
+        $(id).showModal();
+    }
+    function showError(id, message) {
+        $(id).textContent = message || "";
+        $(id).hidden = !message;
+    }
+    async function busy(btn, text, work) {
+        const label = btn.textContent;
+        btn.disabled = true;
+        btn.textContent = text;
         try {
-            oauthConfig = await apiFetch("/api/oauth/config");
+            await work();
+        } finally {
+            btn.disabled = false;
+            btn.textContent = label;
+        }
+    }
+    const picked = (name) => document.querySelector(`input[name="${name}"]:checked`)?.value;
+    function pick(name, value) {
+        document.querySelectorAll(`input[name="${name}"]`).forEach((i) => { i.checked = i.value === value; });
+    }
+
+    function openAdd() {
+        showError("add-error");
+        openDialog("add-dialog");
+    }
+
+    async function showRing(id) {
+        if (id) localStorage.setItem("selected_ring_id", String(id));
+        state.runKey = null;
+        state.loadedKey = null;
+        await refresh();
+    }
+
+    async function addWithToken(e) {
+        e.preventDefault();
+        const label = $("new-label").value.trim() || "Oura Ring", pat = $("new-pat").value.trim();
+        showError("add-error", pat ? "" : "Paste your Personal Access Token first.");
+        if (!pat) return;
+        await busy($("pat-btn"), "Checking…", async () => {
+            try {
+                const data = await api("/api/rings", { method: "POST", json: { label, emoji: picked("new-emoji"), pat } });
+                $("new-label").value = "";
+                $("new-pat").value = "";
+                closeDialogs();
+                toast(`Added ${label}.`);
+                await showRing(data.ring?.id);
+            } catch (err) {
+                showError("add-error", err.message);
+            }
+        });
+    }
+
+    const settingsRing = () => state.rings.find((r) => r.id === Number($("settings-ring").value));
+
+    function openSettings() {
+        const any = state.rings.length > 0;
+        $("settings-empty").hidden = any;
+        $("settings-fields").hidden = !any;
+        $("settings-ring-row").hidden = state.rings.length < 2;
+        $("settings-ring").replaceChildren(...state.rings.map((r) => h("option", { value: String(r.id) }, r.label)));
+        if (state.ringId) $("settings-ring").value = String(state.ringId);
+        fillSettings();
+        openDialog("settings-dialog");
+    }
+
+    function fillSettings() {
+        showError("settings-error");
+        disarmRemove();
+        const ring = settingsRing();
+        if (!ring) return;
+        const oauth = ring.auth_type === "oauth";
+        $("edit-label").value = ring.label || "";
+        $("edit-target").value = ring.target_days || 7;
+        $("edit-pat").value = "";
+        $("edit-pat-row").hidden = oauth;
+        $("auth-status").textContent = !oauth ? "Personal Access Token, which Oura is retiring" : ring.needs_reauth ? "Login expired" : "Connected";
+        $("settings-oauth-btn").textContent = oauth ? "Reconnect" : "Switch to Oura login";
+        $("settings-oauth-btn").hidden = !state.oauth.enabled;
+        pick("edit-emoji", ring.emoji || "💍");
+        pick("edit-tint", tintOf(ring.color_tag));
+    }
+
+    async function saveSettings(e) {
+        e.preventDefault();
+        const ring = settingsRing();
+        if (!ring) return;
+        const target = parseFloat($("edit-target").value);
+        await busy($("settings-save"), "Saving…", async () => {
+            try {
+                await api(`/api/rings/${ring.id}`, {
+                    method: "PUT",
+                    json: {
+                        label: $("edit-label").value.trim(), emoji: picked("edit-emoji"), color_tag: picked("edit-tint"),
+                        target_days: Number.isFinite(target) ? target : undefined, pat: $("edit-pat").value.trim() || undefined,
+                    },
+                });
+                closeDialogs();
+                toast("Saved.");
+                await refresh();
+            } catch (err) {
+                showError("settings-error", err.message);
+            }
+        });
+    }
+
+    function disarmRemove() {
+        $("remove-btn").classList.remove("armed");
+        $("remove-btn").textContent = "Remove ring";
+    }
+
+    // Two taps: the first says what will happen, the second does it.
+    async function removeRing() {
+        const ring = settingsRing(), btn = $("remove-btn");
+        if (!ring) return;
+        if (!btn.classList.contains("armed")) {
+            btn.classList.add("armed");
+            btn.textContent = "Tap again to remove";
+            showError("settings-error", `This removes ${ring.label} and erases its Oura login from the tracker.`);
+            return;
+        }
+        try {
+            await api(`/api/rings/${ring.id}`, { method: "DELETE" });
+            closeDialogs();
+            toast(`Removed ${ring.label}.`);
+            if (ring.id === state.ringId) localStorage.removeItem("selected_ring_id");
+            await refresh();
         } catch (e) {
-            oauthConfig = { enabled: false, redirect_uri: "" };
+            showError("settings-error", e.message);
+        } finally {
+            disarmRemove();
         }
-        $("oauth-section").classList.toggle("hidden", !oauthConfig.enabled);
-        $("oauth-setup-hint").classList.toggle("hidden", oauthConfig.enabled);
-        $("oauth-redirect-uri").textContent = oauthConfig.redirect_uri || "";
-        // Without OAuth, the token form is the only option, so show it expanded.
-        $("pat-details").open = !oauthConfig.enabled;
-        $("oauth-mode-hint").textContent = isPasteMode()
-            ? "Oura opens in a new tab. After approving, you'll copy one address back here."
-            : "You'll approve access on Oura's site, then return here automatically.";
     }
 
-    /** True when Oura will redirect somewhere this browser can't load (e.g. localhost
-     *  while the dashboard is opened via the server's LAN address), so the user
-     *  finishes by pasting the redirect URL. */
-    function isPasteMode() {
+    /* ---------------------------------------------------------------- */
+    /* Connect with Oura (OAuth)                                         */
+    /* ---------------------------------------------------------------- */
+    async function loadOAuth() {
+        state.oauth = await api("/api/oauth/config").catch(() => state.oauth);
+        $("oauth-section").hidden = !state.oauth.enabled;
+        $("oauth-setup-hint").hidden = state.oauth.enabled;
+        $("oauth-redirect-uri").textContent = state.oauth.redirect_uri || "";
+        // Without OAuth, the token form is the only option, so show it expanded.
+        $("pat-details").open = !state.oauth.enabled;
+        $("oauth-mode-hint").textContent = pasteMode()
+            ? "Oura opens in a new tab. After approving, you’ll copy one address back here."
+            : "You’ll approve access on Oura’s site, then come straight back.";
+    }
+
+    /** True when Oura redirects somewhere this browser can't load (e.g. localhost while the
+     *  tracker is opened by its LAN address), so the user finishes by pasting that address. */
+    function pasteMode() {
         try {
-            const target = new URL(oauthConfig.redirect_uri);
-            return target.host !== window.location.host;
+            return new URL(state.oauth.redirect_uri).host !== window.location.host;
         } catch (_) {
             return false;
         }
     }
 
-    function openPasteModal() {
-        $("paste-redirect-uri").textContent = oauthConfig.redirect_uri || "…/oauth/callback";
-        $("paste-error").classList.add("hidden");
-        closeAddRingModal();
-        closeSettingsModal();
-        openModal("oauthPasteModal");
-        $("oauth-paste-input").focus();
+    function openPaste() {
+        $("paste-redirect-uri").textContent = state.oauth.redirect_uri || "…/oauth/callback";
+        showError("paste-error");
+        openDialog("paste-dialog");
+        $("paste-input").focus();
     }
-    function closePasteModal() { $("oauthPasteModal").classList.add("hidden"); }
 
-    async function beginOAuth(body, button) {
-        const paste = isPasteMode();
-        // Open the tab synchronously (inside the click) so popup blockers allow it.
+    async function connect(body, btn, errorId) {
+        const paste = pasteMode();
+        // Open the tab inside the click so popup blockers allow it.
         const tab = paste ? window.open("", "_blank") : null;
-        if (button) { button.disabled = true; button.dataset.label = button.textContent; button.textContent = "Opening Oura..."; }
-        try {
-            const data = await apiFetch("/api/oauth/start", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify(body),
-            });
-            const url = String(data.authorize_url || "");
-            if (!url.startsWith("https://cloud.ouraring.com/")) throw new Error("Unexpected authorization URL.");
-            if (paste && tab) {
-                tab.opener = null;
-                tab.location.href = url;
-                $("oauth-paste-input").value = "";
-                openPasteModal();
-            } else {
-                // Same-tab navigation. In paste mode with a blocked popup, the user
-                // comes back and uses "Finish a connection you already started".
-                window.location.assign(url);
+        await busy(btn, "Opening Oura…", async () => {
+            try {
+                const { authorize_url: url } = await api("/api/oauth/start", { method: "POST", json: body });
+                if (!String(url).startsWith("https://cloud.ouraring.com/")) throw new Error("Unexpected authorization address.");
+                if (tab) {
+                    tab.opener = null;
+                    tab.location.href = url;
+                    $("paste-input").value = "";
+                    openPaste();
+                } else {
+                    // If a popup was blocked, the user comes back and uses "Finish a connection".
+                    window.location.assign(url);
+                }
+            } catch (e) {
+                if (tab) tab.close();
+                if (errorId) showError(errorId, e.message);
+                else toast(e.message, true);
             }
-        } catch (e) {
-            if (tab) tab.close();
-            showToast(e.message, "error");
-            if (!$("addRingModal").classList.contains("hidden")) {
-                $("modal-error-text").textContent = e.message;
-                $("modal-error").classList.remove("hidden");
+        });
+    }
+    const existing = (r) => ({ label: r.label, emoji: r.emoji, color_tag: r.color_tag, ring_id: r.id });
+
+    async function finishPaste(e) {
+        e.preventDefault();
+        const value = $("paste-input").value.trim();
+        const looksRight = value.includes("code=") || value.includes("error=");
+        showError("paste-error", looksRight ? "" : "That doesn’t look like the full address. It should contain “code=”.");
+        if (!looksRight) return;
+        await busy($("paste-btn"), "Connecting…", async () => {
+            try {
+                const data = await api("/api/oauth/complete", { method: "POST", json: { redirect_url: value } });
+                $("paste-input").value = "";
+                closeDialogs();
+                toast(data.message || "Connected with Oura.");
+                await showRing(data.ring?.id);
+            } catch (err) {
+                showError("paste-error", err.message);
             }
-        } finally {
-            if (button) { button.disabled = false; button.textContent = button.dataset.label || button.textContent; }
-        }
-    }
-
-    function startOAuthNew() {
-        const label = $("ring-label-input").value.trim() || "Oura Ring";
-        beginOAuth({ label, emoji: selectedNewEmoji }, $("oauth-connect-btn"));
-    }
-
-    function startOAuthReconnect() {
-        const ring = currentRingsList.find((r) => r.id === activeRingId);
-        if (!ring) return;
-        beginOAuth({ label: ring.label, emoji: ring.emoji, color_tag: ring.color_tag, ring_id: ring.id });
-    }
-
-    function startOAuthForSettingsRing() {
-        const ringId = parseInt($("settings-ring-select").value, 10);
-        const ring = currentRingsList.find((r) => r.id === ringId);
-        if (!ring) return;
-        beginOAuth({ label: ring.label, emoji: ring.emoji, color_tag: ring.color_tag, ring_id: ring.id }, $("settings-oauth-btn"));
-    }
-
-    function showPasteError(msg) {
-        $("paste-error-text").textContent = msg;
-        $("paste-error").classList.remove("hidden");
-    }
-
-    async function completeOAuthManually() {
-        const input = $("oauth-paste-input");
-        const btn = $("oauth-paste-btn");
-        const value = input.value.trim();
-        if (!value.includes("code=") && !value.includes("error=")) {
-            showPasteError("Paste the full address from the Oura tab. It should contain \"code=\".");
-            return;
-        }
-        btn.disabled = true;
-        btn.textContent = "Connecting & syncing...";
-        try {
-            const data = await apiFetch("/api/oauth/complete", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ redirect_url: value }),
-            });
-            input.value = "";
-            closePasteModal();
-            showToast(data.message || "Connected with Oura!");
-            await fetchRings();
-            if (data.ring && data.ring.id) selectRing(data.ring.id);
-        } catch (e) {
-            showPasteError(e.message);
-        } finally {
-            btn.disabled = false;
-            btn.textContent = "Finish Connecting";
-        }
+        });
     }
 
     /** Handles ?oauth=connected / ?oauth_error=… after Oura redirects back. */
     function consumeOAuthResult() {
-        const params = new URLSearchParams(window.location.search);
-        const connected = params.get("oauth") === "connected";
-        const error = params.get("oauth_error");
-        const ringId = parseInt(params.get("ring_id"), 10);
-        if (!connected && !error) return;
+        const q = new URLSearchParams(window.location.search);
+        const error = q.get("oauth_error"), ringId = parseInt(q.get("ring_id"), 10);
+        if (q.get("oauth") !== "connected" && !error) return;
         window.history.replaceState(null, "", window.location.pathname);
-        if (connected) {
-            if (ringId) localStorage.setItem("selected_ring_id", String(ringId));
-            showToast("Connected with Oura! History is synced.");
-        } else {
-            showToast(error, "error");
+        if (error) {
+            toast(error, true);
+            return;
         }
+        if (ringId) localStorage.setItem("selected_ring_id", String(ringId));
+        toast("Connected with Oura. Your history is synced.");
     }
 
-    /* ------------------------------------------------------------------ */
-    /* Event wiring (no inline handlers)                                   */
-    /* ------------------------------------------------------------------ */
+    /* ---------------------------------------------------------------- */
+    /* Events                                                            */
+    /* ---------------------------------------------------------------- */
     const ACTIONS = {
-        applyCustomDateRange, applyDrainCustomDateRange, closeAddRingModal, closeSettingsModal,
-        deleteCurrentRingProfile, exportCsvData, openAddRingModal, openSettingsModal,
-        refreshBatteryData, saveNewRing, saveRingSettings, selectColorTag, selectEditEmoji,
-        selectNewEmoji, switchSettingsTab, toggleDrainTooltip, triggerBackfill,
-        startOAuthNew, startOAuthReconnect, startOAuthForSettingsRing, completeOAuthManually,
-        openPasteModal, closePasteModal,
+        openAdd, openSettings, openPaste, syncHistory, pickRange, removeRing,
+        closeDialog: closeDialogs,
+        pickRing: (id, el) => {
+            pickRing(id);
+            if (el.dataset.scroll) window.scrollTo({ top: 0, behavior: "smooth" });
+        },
+        pickRun: (key) => {
+            state.runKey = key;
+            renderStack(false);
+            document.querySelector('#stack [aria-pressed="true"]')?.focus({ preventScroll: true });
+        },
+        toggleStack: () => { state.stackOpen = !state.stackOpen; renderStack(false); },
+        exportCsv: () => { window.location.href = ringUrl("/api/export/csv"); },
+        connectNew: (_, el) => connect({ label: $("new-label").value.trim() || "Oura Ring", emoji: picked("new-emoji") }, el, "add-error"),
+        connectFromSettings: (_, el) => { const r = settingsRing(); if (r) connect(existing(r), el, "settings-error"); },
+        reconnect: (_, el) => { const r = state.rings.find((x) => x.id === state.ringId); if (r) connect(existing(r), el); },
     };
-    const CHANGE_ACTIONS = { loadSettingsForSelectedRing, onDrainDaysChange, onHistoryDaysChange, onRingSelectionChange };
 
     document.addEventListener("click", (e) => {
-        const row = e.target.closest(".comparison-row");
-        if (row) {
-            const id = parseInt(row.dataset.ringId, 10);
-            if (id && id !== activeRingId) selectRing(id);
-            return;
-        }
+        if (e.target.tagName === "DIALOG") { e.target.close(); return; } // click on the backdrop
         const el = e.target.closest("[data-action]");
-        if (el) {
-            const fn = ACTIONS[el.dataset.action];
-            if (fn) {
-                e.preventDefault();
-                fn(el.dataset.arg !== undefined ? el.dataset.arg : e);
-            }
-            return;
-        }
-        // Click on the dimmed backdrop closes a modal; click elsewhere closes the tooltip.
-        if (e.target.classList && e.target.classList.contains("modal-backdrop")) e.target.classList.add("hidden");
-        const popover = $("drain-tooltip-popover");
-        if (popover && !popover.classList.contains("hidden") && !popover.contains(e.target)) popover.classList.add("hidden");
-    });
-
-    document.addEventListener("change", (e) => {
-        const el = e.target.closest("[data-change]");
-        const fn = el && CHANGE_ACTIONS[el.dataset.change];
-        if (fn) fn(e);
-    });
-
-    document.addEventListener("keydown", (e) => {
-        if (e.key === "Escape") {
-            closeAddRingModal();
-            closeSettingsModal();
-            closePasteModal();
-            $("drain-tooltip-popover").classList.add("hidden");
-        } else if (e.key === "Enter" && e.target.id === "oauth-paste-input") {
-            completeOAuthManually();
-        } else if (e.key === "Enter" && !$("addRingModal").classList.contains("hidden") && e.target.tagName === "INPUT") {
-            if (e.target.id === "pat-input") saveNewRing();
-            else if (e.target.id === "oauth-paste-input") completeOAuthManually();
-            else if (oauthConfig.enabled) startOAuthNew();
-        }
+        if (el) ACTIONS[el.dataset.action]?.(el.dataset.arg, el);
     });
 
     document.addEventListener("DOMContentLoaded", async () => {
-        initCharts();
+        ringTank = tank($("tank"));
+        $("settings-ring").addEventListener("change", fillSettings);
+        $("settings-form").addEventListener("submit", saveSettings);
+        $("pat-form").addEventListener("submit", addWithToken);
+        $("paste-form").addEventListener("submit", finishPaste);
+        $("custom-range").addEventListener("submit", (e) => { e.preventDefault(); showCustomRange(); });
+
+        let width = 0;
+        new ResizeObserver(([entry]) => {
+            const w = Math.round(entry.contentRect.width);
+            if (w !== width && (state.history.length || state.daily.length)) drawChart();
+            width = w;
+        }).observe($("history-chart"));
+
         consumeOAuthResult();
-        loadOAuthConfig();
-        await fetchRings();
-        refreshBatteryData();
+        loadOAuth();
+        checkVersion().catch((e) => console.debug("Version check:", e));
+        await refresh();
         // Refresh every minute, but only while the tab is visible.
-        setInterval(() => { if (!document.hidden) refreshBatteryData(); }, 60000);
-        document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshBatteryData(); });
+        setInterval(() => { if (!document.hidden) refresh(); }, 60000);
+        document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
     });
 })();

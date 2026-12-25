@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+### 🎨 A completely new look
+- The page now opens with a plain answer ("Good until Tuesday") and a ring that fills to the battery level. The background color follows the battery: blue, yellow, red, and green while charging.
+- **The stack** replaces the charge list: every charge is a ring on a peg, as wide as it lasted. The full table is still there, one tap away.
+- Battery level and daily use share one timeline and one range picker, with a forecast to empty.
+- New: **Is it wearing out?** compares the ring's first month with the last 30 days, and **Your week** shows which days use the most battery.
+- With two or more rings, **Who's next on the charger** sorts them by which runs out first.
+- Daily-use colors now compare with the ring's own target instead of fixed limits.
+- Light and dark mode, bottom-sheet dialogs on phones, and a Home Screen icon.
+- Chart.js is gone. The charts are drawn by the page itself.
+- Demo mode shows one consistent simulated ring instead of unrelated sample numbers.
+
+### 🐛 Fixes
+- The server no longer freezes for 30 seconds or more when several pages load at once.
+- Browsers pick up new styles and scripts right after an upgrade.
+
 ## v1.2.0 — 2026-12-16
 
 Oura has deprecated Personal Access Tokens, so this release adds **Connect with Oura** (OAuth2). New users need it to set up the app, and existing users should switch to it before Oura turns old tokens off.
