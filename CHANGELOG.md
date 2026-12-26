@@ -17,6 +17,7 @@
 - `docker-compose.yml` now pulls `ghcr.io/cipriani14/oura-ring-battery-health-tracker:latest` instead of building from source, so Unraid's **Update Stack** button (or `docker compose pull && docker compose up -d`) updates the app. Images are published for x86-64 and ARM64. See the README for switching an existing install.
 
 ### 🐛 Fixes
+- Daily use needs at least 6 hours of readings, so today no longer shows a false spike just after the (UTC) day starts.
 - The server no longer freezes for 30 seconds or more when several pages load at once.
 - Browsers pick up new styles and scripts right after an upgrade.
 

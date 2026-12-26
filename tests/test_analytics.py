@@ -46,3 +46,24 @@ def test_parse_battery_item_uses_charging_flags():
     assert parse_battery_item({"timestamp": ts, "level": 100, "in_charger": True, "charging": False})["battery_status"] == "full"
     assert parse_battery_item({"timestamp": ts, "level": 0}) is None
     assert parse_battery_item({"level": 50}) is None  # no fabricated timestamps
+
+
+def test_a_young_day_is_not_rated(monkeypatch):
+    """Just after midnight, one 1% step in an hour must not be shown as 24 %/day."""
+    from app import main
+
+    class Clock(datetime):
+        @classmethod
+        def utcnow(cls):
+            return cls(2026, 1, 3, 1, 30)
+
+    # 12 %/day: 1% every two hours, sampled hourly
+    logs = [_log(h, 90 - (h + 1) // 2) for h in range(50)]
+    monkeypatch.setattr(main, "datetime", Clock)
+    monkeypatch.setattr(main, "_get_ring", lambda db, ring_id: object())
+    monkeypatch.setattr(main, "_load_logs", lambda db, ring, start, end: logs)
+    import asyncio
+    result = asyncio.run(main.get_drain_rate_history(None, 7, None, None, None))
+    rates = [d["drain_rate_per_day"] for d in result["daily_drain"]]
+    assert len(rates) == 3 and rates[2] is None
+    assert all(11 <= r <= 13 for r in rates[:2])

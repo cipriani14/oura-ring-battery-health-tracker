@@ -80,6 +80,9 @@ MANUAL_SYNC_COOLDOWN = timedelta(seconds=60)
 AUTO_SYNC_COOLDOWN = timedelta(minutes=10)
 _background_tasks: set = set()
 
+# Levels are whole percents, so over an hour or two a single 1% step reads as 12-24 %/day.
+MIN_DAILY_HOURS = 6.0
+
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
@@ -1067,7 +1070,7 @@ async def get_drain_rate_history(
     daily_series = []
     day = first_day
     while day <= end_day:
-        rate = compute_discharge_rate(logs_by_date.get(day, []), min_hours=1.0)
+        rate = compute_discharge_rate(logs_by_date.get(day, []), min_hours=MIN_DAILY_HOURS)
         daily_series.append({
             "date": day.isoformat(),
             "display_date": day.strftime("%b %d"),
