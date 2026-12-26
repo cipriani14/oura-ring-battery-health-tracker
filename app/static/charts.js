@@ -13,14 +13,22 @@
         return ratio >= 1.05 ? "over" : ratio >= 0.9 ? "on" : ratio >= 0.7 ? "under" : "short";
     }
 
+    /** Color group: a day's use against what the ring normally uses at the same battery levels. */
+    function load(rate, usual) {
+        const ratio = rate / usual;
+        if (!usual || !(ratio > 0)) return "none";
+        return ratio <= 0.88 ? "over" : ratio <= 1.12 ? "on" : ratio <= 1.35 ? "under" : "short";
+    }
+
     /** Averages days into weeks when there are too many columns to tell apart. */
     function buckets(daily) {
-        const days = daily.map((d) => ({ t: Date.parse(`${d.date}T00:00:00Z`), rate: d.drain_rate_per_day }));
+        const days = daily.map((d) => ({ t: Date.parse(`${d.date}T00:00:00Z`), rate: d.drain_rate_per_day, usual: d.usual_rate_per_day }));
         if (days.length <= 100) return { span: DAY, list: days };
         const list = [];
         for (let i = 0; i < days.length; i += 7) {
-            const rates = days.slice(i, i + 7).map((d) => d.rate).filter(Number.isFinite);
-            list.push({ t: days[i].t, rate: rates.length ? rates.reduce((a, b) => a + b, 0) / rates.length : null });
+            const week = days.slice(i, i + 7).filter((d) => Number.isFinite(d.rate));
+            const mean = (key) => (week.length && week.every((d) => Number.isFinite(d[key])) ? week.reduce((a, d) => a + d[key], 0) / week.length : null);
+            list.push({ t: days[i].t, rate: mean("rate"), usual: mean("usual") });
         }
         return { span: 7 * DAY, list };
     }
@@ -31,9 +39,9 @@
     });
 
     /**
-     * data: { history: [{t, level}], daily: API rows, forecast: {from, level, to} | null, target: days }
+     * data: { history: [{t, level}], daily: API rows, forecast: {from, level, to, points: [{t, level}]} | null }
      */
-    function historyChart(host, { history, daily, forecast, target }) {
+    function historyChart(host, { history, daily, forecast }) {
         if (!history.length && !daily.length) {
             const p = document.createElement("p");
             p.className = "empty";
@@ -101,11 +109,11 @@
 
         const end = history[history.length - 1];
         if (forecast && end) {
-            const slope = forecast.level / (forecast.to - forecast.from);
-            const stop = Math.max(0, forecast.level - slope * (t1 - forecast.from));
+            const points = forecast.points.filter((p) => p.t <= t1 + 1);
+            const stop = points[points.length - 1].level;
             root.append(svg("path", {
-                d: `M${x(forecast.from)} ${y(forecast.level)}L${x(t1)} ${y(stop)}`,
-                stroke: "var(--ink)", "stroke-width": 2.5, "stroke-dasharray": "2 7", "stroke-linecap": "round",
+                d: points.map((p, i) => `${i ? "L" : "M"}${x(p.t).toFixed(1)} ${y(p.level).toFixed(1)}`).join(""),
+                fill: "none", stroke: "var(--ink)", "stroke-width": 2.5, "stroke-dasharray": "2 7", "stroke-linecap": "round",
             }));
             if (stop < 0.5) root.append(label(W - R, y(0) + 20, `Empty ${forecast.day}`, "end", "strong"));
         }
@@ -128,15 +136,11 @@
                 fill: "var(--c)",
                 d: `M${mid - bw / 2} ${yr(0)}v${-(tall - r)}q0 ${-r} ${r} ${-r}h${bw - 2 * r}q${r} 0 ${r} ${r}v${tall - r}Z`,
             });
-            bar.dataset.pace = pace(100 / b.rate, target);
+            bar.dataset.pace = load(b.rate, b.usual);
             root.append(bar);
+            if (b.usual) root.append(svg("path", { d: `M${mid - bw / 2} ${yr(Math.min(max, b.usual))}h${bw}`, stroke: "var(--ink)", "stroke-width": 2 }));
         }
-        const goal = target ? 100 / target : null;
-        if (goal && goal < max) {
-            root.append(
-                svg("path", { d: `M${L} ${yr(goal)}H${W - R}`, stroke: "var(--muted)", "stroke-width": 1.5, "stroke-dasharray": "6 4" }),
-                label(W - R, y2 - 24, narrow ? `Target ${goal.toFixed(1)}%` : `Dashed: ${goal.toFixed(1)}%, your ${target}-day target`, "end"));
-        }
+        if (list.some((b) => b.usual)) root.append(label(W - R, y2 - 24, narrow ? "Line: usual" : "Line: usual for that battery level", "end"));
 
         // One crosshair for both plots
         const cross = svg("path", { stroke: "var(--ink)", "stroke-width": 1.5 });
@@ -168,6 +172,7 @@
                 ["div", new Date(p.t).toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })]];
             const bucket = list.find((b) => p.t >= b.t && p.t < b.t + span);
             if (bucket && Number.isFinite(bucket.rate)) lines.push(["div", `${bucket.rate.toFixed(1)}% used ${span === DAY ? "that day" : "a day that week"}`]);
+            if (bucket?.usual && Number.isFinite(bucket.rate)) lines.push(["div", `${bucket.usual.toFixed(1)}% is usual at that level`]);
             tip.replaceChildren(...lines.map(([tag, text]) => {
                 const el = document.createElement(tag);
                 el.textContent = text;
@@ -187,5 +192,5 @@
         host.replaceChildren(root, tip);
     }
 
-    Object.assign(window.RB, { historyChart, pace });
+    Object.assign(window.RB, { historyChart, pace, load });
 })();

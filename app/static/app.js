@@ -5,7 +5,7 @@
 (() => {
     "use strict";
 
-    const { tank, miniRing, historyChart, pace } = window.RB;
+    const { tank, miniRing, historyChart, pace, load } = window.RB;
     const HOUR = 3600000, DAY = 24 * HOUR;
     const STACK_SHOWN = 8;
     const TINTS = ["teal", "emerald", "rose", "amber", "purple", "stealth"];
@@ -107,6 +107,14 @@
     /* ---------------------------------------------------------------- */
     /* The answer: when does it need charging?                           */
     /* ---------------------------------------------------------------- */
+    // The server sends how many hours each 1% lasts, per tenth of the battery: the lower half goes faster.
+    const pointHours = (m, point) => m.hours_per_percent[Math.min(9, Math.floor(point / 10))];
+    function hoursBetween(m, high, low) {
+        let sum = 0;
+        for (let p = low; p < high; p += 1) sum += pointHours(m, p);
+        return sum;
+    }
+
     function outlook(m) {
         const level = isNum(m.battery_level) ? m.battery_level : null;
         if (level === null || !m.last_synced) {
@@ -116,9 +124,11 @@
             };
         }
         const now = Date.now(), read = Date.parse(m.last_synced), rate = m.discharge_rate_per_day;
-        const empty = read + level / rate * DAY, left = empty - now;
-        const estimate = Math.round(level - rate * (now - read) / DAY); // what is probably left right now
-        const forecast = { from: read, level, to: empty, day: planDay(empty) };
+        const points = [{ t: read, level }];
+        for (let p = level - 1; p >= 0; p -= 1) points.push({ t: points[points.length - 1].t + pointHours(m, p) * HOUR, level: p });
+        const empty = points[points.length - 1].t, left = empty - now;
+        const estimate = [...points].reverse().find((p) => p.t <= now)?.level ?? level; // what is probably left right now
+        const forecast = { from: read, level, to: empty, day: planDay(empty), points };
 
         if (m.is_charging && now - read < 4 * HOUR) {
             return { mood: "charging", title: "On the charger", when: "Charging now", sub: `It was at ${level}% at ${time(read)}.` };
@@ -130,7 +140,9 @@
             };
         }
         const stale = now - read > DAY ? `That reading is from ${dayName(read)}, so it’s probably near ${estimate}% by now. ` : "";
-        const runsOut = stale + (m.is_calculated
+        const runsOut = stale + (m.drain_curve_learned
+            ? `Going by its past charges, it runs out ${dayPart(empty)}.`
+            : m.is_calculated
             ? `At ${rate}% a day it runs out ${dayPart(empty)}.`
             : `Runs out ${dayPart(empty)} at Oura’s usual ${rate}% a day. This ring’s own rate shows once there are enough readings.`);
         if (left < 10 * HOUR) return { mood: "low", title: "Charge it now", when: "Charge now", sub: runsOut, forecast };
@@ -138,7 +150,7 @@
             const when = new Date().getHours() >= 17 ? "tonight" : "today";
             return { mood: "low", title: `Charge it ${when}`, when: `Charge ${when}`, sub: runsOut, forecast };
         }
-        const topUp = read + (level - 20) / rate * DAY;
+        const topUp = read + hoursBetween(m, level, 20) * HOUR;
         return {
             mood: estimate > 50 ? "high" : "mid", title: `Good until ${forecast.day}`, when: `Until ${forecast.day}`, forecast,
             sub: runsOut + (topUp > now ? ` Charge it by ${dayPart(topUp)} to stay above 20%.` : ""),
@@ -163,7 +175,7 @@
         const rate = m.discharge_rate_per_day;
         $("fact-drain").textContent = `${rate}%`;
         $("fact-drain-note").textContent = m.is_calculated ? "measured recently" : "Oura’s usual rate";
-        $("fact-life").textContent = plural((100 / rate).toFixed(1), "day");
+        $("fact-life").textContent = plural(m.full_charge_days.toFixed(1), "day");
         $("fact-life-note").textContent = `your target is ${isNum(m.target_days) ? m.target_days : 7}`;
         $("fact-gap").textContent = isNum(m.avg_charge_interval_days) ? plural(m.avg_charge_interval_days, "day") : "–";
         $("fact-charge").textContent = isNum(m.avg_charge_duration_minutes) ? minutes(m.avg_charge_duration_minutes) : "–";
@@ -298,7 +310,7 @@
         const last = state.history[state.history.length - 1];
         const forecast = outlook(state.metrics).forecast;
         historyChart($("history-chart"), {
-            history: state.history, daily: state.daily, target: state.metrics.target_days,
+            history: state.history, daily: state.daily,
             forecast: forecast && last && Math.abs(last.t - forecast.from) < HOUR ? forecast : null,
         });
     }
@@ -306,14 +318,18 @@
     function renderHistory() {
         drawChart();
         const rated = state.daily.filter((d) => isNum(d.drain_rate_per_day));
-        const top = rated.reduce((a, b) => (a && a.drain_rate_per_day >= b.drain_rate_per_day ? a : b), null);
+        const extra = (d) => d.drain_rate_per_day / d.usual_rate_per_day;
+        const top = rated.filter((d) => d.usual_rate_per_day).reduce((a, b) => (a && extra(a) >= extra(b) ? a : b), null);
+        const standout = !top ? "" : ["under", "short"].includes(load(top.drain_rate_per_day, top.usual_rate_per_day))
+            ? ` The hungriest was ${utcDate(top.date)}: ${top.drain_rate_per_day}%, where ${top.usual_rate_per_day}% is usual for that battery level.`
+            : " No day was unusually hungry.";
         $("history-sub").textContent = rated.length > 1
-            ? `${mean(rated.map((d) => d.drain_rate_per_day)).toFixed(1)}% a day on average. The hungriest was ${utcDate(top.date)}, at ${top.drain_rate_per_day}%.`
+            ? `${mean(rated.map((d) => d.drain_rate_per_day)).toFixed(1)}% a day on average.${standout}`
             : "Battery level, and how much each day used.";
         $("drain-tbody").replaceChildren(...[...state.daily].reverse().map((d) => h("tr", {},
             h("td", {}, utcDate(d.date)),
             h("td", {}, isNum(d.drain_rate_per_day) ? `${d.drain_rate_per_day}%` : "No data"),
-            h("td", {}, isNum(d.est_days_runtime) ? plural(d.est_days_runtime, "day") : "–"))));
+            h("td", {}, isNum(d.usual_rate_per_day) ? `${d.usual_rate_per_day}%` : "–"))));
     }
 
     /* ---------------------------------------------------------------- */
@@ -337,7 +353,7 @@
             const days = (to - from) / DAY, used = startLevel - endLevel;
             if (!(days > 0)) return;
             // Under 5% used is too little to judge a pace from.
-            runs.push({ key: String(c.id), from, to, days, startLevel, endLevel, next, current: !next, life: used >= 5 ? days / used * 100 : null });
+            runs.push({ key: String(c.id), from, to, days, startLevel, endLevel, next, current: !next, life: used >= 5 ? days * 24 / hoursBetween(m, startLevel, endLevel) * m.full_charge_days : null });
         });
         return runs;
     }
@@ -420,9 +436,11 @@
         const data = await api(ringUrl("/api/battery/drain_rate_history", { days: 3650 }));
         if (seq !== loadSeq) return;
         const days = (data.daily_drain || []).filter((d) => isNum(d.drain_rate_per_day))
-            .map((d) => ({ t: Date.parse(`${d.date}T00:00:00Z`), rate: d.drain_rate_per_day }));
+            .map((d) => ({ t: Date.parse(`${d.date}T00:00:00Z`), rate: d.drain_rate_per_day, usual: d.usual_rate_per_day }));
         renderAge(days);
-        renderWeek(days);
+        // A weekday that often lands on a low battery would look hungry without this.
+        const average = 100 / state.metrics.full_charge_days;
+        renderWeek(days.map((d) => (d.usual ? { t: d.t, rate: d.rate / d.usual * average } : d)));
     }
 
     function renderAge(days) {
@@ -468,8 +486,8 @@
         const uneven = top.rate / low.rate > 1.1;
         if (uneven) $("week-title").textContent = `${top.long}s eat the most`;
         $("week-text").textContent = uneven
-            ? `They use ${Math.round((top.rate / low.rate - 1) * 100)}% more battery than ${low.long}s. Average % used per day, last three months.`
-            : "Every day of the week uses about the same. Average % used per day, last three months.";
+            ? `They use ${Math.round((top.rate / low.rate - 1) * 100)}% more battery than ${low.long}s. Average % used per day over three months, adjusted for battery level.`
+            : "Every day of the week uses about the same. Average % used per day over three months, adjusted for battery level.";
         $("week-bars").replaceChildren(...week.map((d) => h("div",
             { className: uneven && d === top ? "top-day" : "", vars: { "--h": d.rate / top.rate } },
             h("b", {}, d.rate.toFixed(1)), h("i"), d.short)));

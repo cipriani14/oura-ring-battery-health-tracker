@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from app import demo, web_security
-from app.analytics import NOMINAL_DRAIN_RATE, build_csv, compute_discharge_rate, drain_status, health_rating
+from app.analytics import NOMINAL_DRAIN_RATE, build_csv, compute_discharge_rate, drain_curve, hours_between, usual_rate, drain_status, health_rating
 from app.database import init_db, get_db, BatteryLog, ChargeEvent, RingDevice, SessionLocal
 from app.oura_client import OuraClient
 from app.security import encrypt_token, decrypt_token
@@ -82,6 +82,9 @@ _background_tasks: set = set()
 
 # Levels are whole percents, so over an hour or two a single 1% step reads as 12-24 %/day.
 MIN_DAILY_HOURS = 6.0
+
+# History used to learn how fast a ring drains at each battery level.
+CURVE_DAYS = 60
 
 
 @asynccontextmanager
@@ -880,6 +883,29 @@ def _recent_discharge_rate(db: Session, ring_id: int) -> Optional[float]:
     return None
 
 
+def _drain_forecast(logs: list, level: Optional[int], rate: float, measured: bool) -> dict:
+    """How long the battery lasts, from the ring's own drain curve or else from one flat rate."""
+    curve = drain_curve(logs)
+    learned = curve is not None
+    if not learned:
+        curve = [round(24.0 / rate, 4)] * 10
+    full_days = hours_between(curve, 100) / 24.0
+    hours_left = hours_between(curve, level) if level is not None else None
+    return {
+        "hours_per_percent": curve,
+        "drain_curve_learned": learned,
+        "full_charge_days": round(full_days, 1),
+        "est_hours_remaining": int(hours_left) if hours_left is not None else None,
+        "est_days_remaining": round(hours_left / 24.0, 1) if hours_left is not None else None,
+        "battery_health_rating": health_rating(100.0 / full_days) if learned or measured else "Measuring…",
+    }
+
+
+def _curve_logs(db: Session, ring: Optional[RingDevice]) -> list:
+    now = datetime.utcnow()
+    return _load_logs(db, ring, now - timedelta(days=CURVE_DAYS), now + timedelta(days=1))
+
+
 def _charge_interval_stats(events):
     durations = [ev.duration_minutes for ev in events if ev.duration_minutes and ev.duration_minutes > 0]
     avg_duration = int(round(sum(durations) / len(durations))) if durations else None
@@ -901,7 +927,6 @@ def _demo_metrics() -> dict:
     latest = logs[-1]
     recent = [log for log in logs if log.timestamp >= now - timedelta(hours=72)]
     rate = compute_discharge_rate(recent, min_hours=6.0) or NOMINAL_DRAIN_RATE
-    est_days = round(latest.battery_level / rate, 1)
     avg_interval, avg_duration = _charge_interval_stats(events)
     return {
         "ring_id": None,
@@ -915,11 +940,9 @@ def _demo_metrics() -> dict:
         "is_charging": latest.is_charging,
         "discharge_rate_per_day": rate,
         "is_calculated": True,
-        "est_hours_remaining": int(est_days * 24),
-        "est_days_remaining": est_days,
+        **_drain_forecast(_curve_logs(None, None), latest.battery_level, rate, True),
         "avg_charge_interval_days": avg_interval,
         "avg_charge_duration_minutes": avg_duration,
-        "battery_health_rating": health_rating(rate),
         "firmware_version": demo.FIRMWARE,
         "hardware_type": demo.HARDWARE,
         "last_synced": _iso(latest.timestamp),
@@ -949,8 +972,6 @@ async def get_battery_metrics(ring_id: Optional[int] = Query(None), db: Session 
     discharge_rate = measured if measured is not None else NOMINAL_DRAIN_RATE
     level = latest_db.battery_level if latest_db else None
 
-    est_days = round(level / discharge_rate, 1) if level is not None else None
-
     activation_date = ""
     if ring.purchase_date:
         for fmt, out in (("%Y-%m-%d", "%b %d, %Y"), ("%Y-%m", "%b %Y")):
@@ -979,11 +1000,9 @@ async def get_battery_metrics(ring_id: Optional[int] = Query(None), db: Session 
         "is_charging": latest_db.is_charging if latest_db else False,
         "discharge_rate_per_day": discharge_rate,
         "is_calculated": measured is not None,
-        "est_hours_remaining": int(est_days * 24) if est_days is not None else None,
-        "est_days_remaining": est_days,
+        **_drain_forecast(_curve_logs(db, ring), level, discharge_rate, measured is not None),
         "avg_charge_interval_days": avg_interval,
         "avg_charge_duration_minutes": avg_duration,
-        "battery_health_rating": health_rating(discharge_rate) if measured is not None else "Measuring…",
         "firmware_version": (latest_db.firmware_version if latest_db else None) or ring.firmware_version or "Latest",
         "hardware_type": (latest_db.hardware_type if latest_db else None) or ring.hardware_type or "Oura Ring",
         "last_synced": _iso(latest_db.timestamp) if latest_db else None,
@@ -1061,6 +1080,7 @@ async def get_drain_rate_history(
     if not logs:
         return {"daily_drain": [], "is_mock": ring is None}
 
+    curve = drain_curve(_curve_logs(db, ring))
     logs_by_date = defaultdict(list)
     for log in logs:
         logs_by_date[log.timestamp.date()].append(log)
@@ -1075,6 +1095,8 @@ async def get_drain_rate_history(
             "date": day.isoformat(),
             "display_date": day.strftime("%b %d"),
             "drain_rate_per_day": rate,
+            # What this ring normally uses at the battery levels it had that day
+            "usual_rate_per_day": usual_rate(logs_by_date[day], curve) if rate and curve else None,
             "est_days_runtime": round(100.0 / rate, 1) if rate else None,
             "status": drain_status(rate) if rate is not None else "No data"
         })
@@ -1134,8 +1156,7 @@ async def get_multi_ring_comparison(db: Session = Depends(get_db)):
             "is_charging": latest.is_charging if latest else False,
             "discharge_rate_per_day": rate,
             "is_calculated": measured is not None,
-            "battery_health_rating": health_rating(rate) if measured is not None else "Measuring…",
-            "est_days_remaining": round(level / rate, 1) if level is not None else None,
+            **_drain_forecast(_curve_logs(db, r), level, rate, measured is not None),
             "last_synced": _iso(latest.timestamp) if latest else None
         })
     return {"comparison": comparison}

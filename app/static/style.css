@@ -132,6 +132,8 @@ h2 + p { margin-top: 12px; max-width: 48ch; }
 .custom-range label { font-size: 14.5px; font-weight: 600; display: grid; gap: 4px; }
 .chart { position: relative; transition: opacity .2s; }
 .chart.loading { opacity: .45; }
+/* iPad Safari otherwise paints its blue selection over the whole chart. */
+.chart, .tank { -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; }
 .chart svg { display: block; width: 100%; touch-action: pan-y; }
 .chart text { font: 500 13px Figtree, sans-serif; fill: var(--muted); }
 .chart text.strong { font-weight: 800; font-size: 15px; fill: var(--ink); }

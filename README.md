@@ -27,7 +27,7 @@ A specialized, lightweight web application built to monitor, analyze, and diagno
 - **⚡ A straight answer first**: "Good until Tuesday", with when it runs out and when to charge it to stay above 20%. The page turns yellow, then red as the battery drops, and green on the charger.
 - **💍 The ring is the gauge**: The drawn ring fills to the current battery level, in the color you picked. Drag it and the charge sloshes.
 - **📈 Ups and downs**: Battery level and daily use on one shared timeline, with a forecast to empty. 7, 30 or 90 days, all history, or any dates.
-- **🏗️ The stack**: Every charge adds a ring to the peg. Its width is how long that charge lasted, its color how it compared with your target. Tap one for the details, or open the full charge table.
+- **🏗️ The stack**: Every charge adds a ring to the peg. Its width is how long that charge lasted, its color how it compared with your target (allowing for the faster drain at low battery). Tap one for the details, or open the full charge table.
 - **🩺 Is it wearing out?**: Compares how long a full charge lasted in the ring's first month of readings with the last 30 days.
 - **📅 Your week**: Shows which days are hardest on the battery.
 - **👨‍👩‍👧 Who's next on the charger**: With two or more rings, sorts them by which runs out first.

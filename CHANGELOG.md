@@ -8,7 +8,8 @@
 - Battery level and daily use share one timeline and one range picker, with a forecast to empty.
 - New: **Is it wearing out?** compares the ring's first month with the last 30 days, and **Your week** shows which days use the most battery.
 - With two or more rings, **Who's next on the charger** sorts them by which runs out first.
-- Daily-use colors now compare with the ring's own target instead of fixed limits.
+- **Forecasts follow the battery level.** Rings drain faster in the lower half, so the app now learns each ring's own curve instead of using one average. Run-out times near the end are no longer too optimistic.
+- Daily-use colors now compare each day with what's usual for that ring at that battery level, so a normal low-battery day isn't marked as heavy use.
 - Light and dark mode, bottom-sheet dialogs on phones, and a Home Screen icon.
 - Chart.js is gone. The charts are drawn by the page itself.
 - Demo mode shows one consistent simulated ring instead of unrelated sample numbers.
@@ -19,6 +20,7 @@
 ### 🐛 Fixes
 - Daily use needs at least 6 hours of readings, so today no longer shows a false spike just after the (UTC) day starts.
 - The server no longer freezes for 30 seconds or more when several pages load at once.
+- The chart no longer gets stuck under a blue selection box in iPad Safari.
 - Browsers pick up new styles and scripts right after an upgrade.
 
 ## v1.2.0 — 2026-12-16
