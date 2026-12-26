@@ -92,11 +92,14 @@
             <button class="btn">Show</button>
         </form>
         <div id="history-chart" class="chart"></div>
-        {{ pace_key() }}
+        <ul class="key">
+            <li><i data-pace="over"></i>Lighter than usual</li><li><i data-pace="on"></i>About usual</li>
+            <li><i data-pace="under"></i>Heavier</li><li><i data-pace="short"></i>Much heavier</li>
+        </ul>
         <details class="table-view">
             <summary>Daily use as a table</summary>
             <div class="scroll"><table>
-                <thead><tr><th>Day</th><th>Used</th><th>Full charge would last</th></tr></thead>
+                <thead><tr><th>Day</th><th>Used</th><th>Usual at that level</th></tr></thead>
                 <tbody id="drain-tbody"></tbody>
             </table></div>
         </details>
@@ -149,7 +152,7 @@
     </dl>
     <details class="how">
         <summary>How the numbers are worked out</summary>
-        <p>Daily use is measured from the last 72 hours of readings, or the last 30 days if there aren’t enough. Time on the charger is left out, so a quick top-up doesn’t hide the real drain. Until a ring has about 6 hours of readings, the page uses Oura’s usual 14.3% a day.</p>
+        <p>Daily use is measured from the last 72 hours of readings, or the last 30 days if there aren’t enough. Time on the charger is left out, so a quick top-up doesn’t hide the real drain. Rings use the lower half of the battery faster, so the forecast is learned from how this ring drained at each level over the last 60 days. The same goes for the “usual” line in the daily chart. Until there’s enough history for that, it uses one flat rate. Until a ring has about 6 hours of readings, the page uses Oura’s usual 14.3% a day.</p>
         <p>The rating compares daily use with a healthy ring: up to 15% is excellent, up to 22% good, up to 30% fair, and anything above that degraded.</p>
     </details>
     <p class="foot-links">

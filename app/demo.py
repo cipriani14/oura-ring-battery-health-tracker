@@ -37,7 +37,9 @@ def simulate(start: datetime, end: datetime, seed: int = 7, drain: float = 12.0,
         sample(now, level)
         if now.date() != day:
             day, day_factor = now.date(), rng.uniform(0.88, 1.12)
-        rate = (drain + (weekend if now.weekday() >= 5 else 0) + wear_per_day * (now - start).days) * day_factor
+        # Like real rings, the lower half goes faster than the upper half.
+        knee = 0.82 if level > 50 else 1.36
+        rate = knee * (drain + (weekend if now.weekday() >= 5 else 0) + wear_per_day * (now - start).days) * day_factor
         now += timedelta(hours=2)
         level -= rate / 12
         if level > charge_at:

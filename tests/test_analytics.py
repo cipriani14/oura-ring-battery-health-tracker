@@ -1,7 +1,9 @@
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 
-from app.analytics import compute_discharge_rate, csv_safe, build_csv
+import pytest
+
+from app.analytics import build_csv, compute_discharge_rate, csv_safe, drain_curve, hours_between, usual_rate
 
 
 def _log(hours, level, charging=False):
@@ -67,3 +69,42 @@ def test_a_young_day_is_not_rated(monkeypatch):
     rates = [d["drain_rate_per_day"] for d in result["daily_drain"]]
     assert len(rates) == 3 and rates[2] is None
     assert all(11 <= r <= 13 for r in rates[:2])
+
+
+def _cycles(n, upper=11.0, lower=20.0, low=20):
+    """Hourly samples of n charge cycles from 100% to ``low``, faster below 50%."""
+    logs, hour = [], 0
+    for _ in range(n):
+        level = 100.0
+        while level > low:
+            logs.append(_log(hour, round(level)))
+            level -= (upper if level > 50 else lower) / 24
+            hour += 1
+        logs.append(_log(hour, 60, charging=True))
+        hour += 1
+    return logs
+
+
+def test_drain_curve_learns_the_faster_lower_half():
+    curve = drain_curve(_cycles(3))
+    assert 1.05 * 24 / 11 > curve[9] > 0.95 * 24 / 11
+    assert 1.05 * 24 / 20 > curve[3] > 0.95 * 24 / 20
+    assert curve[0] == curve[1] == curve[2]  # never seen: copied from the nearest band
+    assert abs(hours_between(curve, 30) - 30 / 20 * 24) < 2  # a flat average would say 50+ hours
+    assert hours_between(curve, 30) + hours_between(curve, 100, 30) == pytest.approx(hours_between(curve, 100))
+
+
+def test_drain_curve_ignores_one_idle_stretch_and_needs_history():
+    logs = _cycles(5)
+    normal = drain_curve(logs)
+    last = next(i for i, log in enumerate(logs) if log.battery_level == 25)
+    for log in logs[last:]:
+        log.timestamp += timedelta(hours=48)  # lay switched off at 25% once
+    assert drain_curve(logs)[2] == pytest.approx(normal[2], rel=0.1)
+    assert drain_curve(_cycles(1)[:40]) is None
+
+
+def test_usual_rate_depends_on_the_level():
+    curve = drain_curve(_cycles(3))
+    assert usual_rate([_log(0, 95), _log(24, 84)], curve) == pytest.approx(11, abs=0.6)
+    assert usual_rate([_log(0, 45), _log(24, 25)], curve) == pytest.approx(20, abs=1)
