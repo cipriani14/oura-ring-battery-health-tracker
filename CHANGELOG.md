@@ -13,6 +13,9 @@
 - Chart.js is gone. The charts are drawn by the page itself.
 - Demo mode shows one consistent simulated ring instead of unrelated sample numbers.
 
+### 🐳 Ready-made Docker image
+- `docker-compose.yml` now pulls `ghcr.io/cipriani14/oura-ring-battery-health-tracker:latest` instead of building from source, so Unraid's **Update Stack** button (or `docker compose pull && docker compose up -d`) updates the app. Images are published for x86-64 and ARM64. See the README for switching an existing install.
+
 ### 🐛 Fixes
 - The server no longer freezes for 30 seconds or more when several pages load at once.
 - Browsers pick up new styles and scripts right after an upgrade.

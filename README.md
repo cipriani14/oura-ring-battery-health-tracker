@@ -66,11 +66,20 @@ A specialized, lightweight web application built to monitor, analyze, and diagno
 
 3. **Launch Container**:
    ```bash
-   docker compose up -d --build
+   docker compose up -d
    ```
 
 4. **Open Web Dashboard**:
    Navigate to [http://localhost:8899](http://localhost:8899) in your browser.
+
+**Updating**: run `docker compose pull && docker compose up -d`. On Unraid, click **Update Stack** in Compose Manager.
+
+**Switching from a version that was built locally** (v1.2.0 and earlier): in your existing `docker-compose.yml`, replace the three `build:` lines with the line below and leave everything else alone, so the app keeps using the same `data` folder.
+```yaml
+    image: ghcr.io/cipriani14/oura-ring-battery-health-tracker:latest
+```
+
+**Running your own changes**: `docker build -t oura-tracker:dev .`, then set `OURA_TRACKER_IMAGE=oura-tracker:dev` in `.env` and run `docker compose up -d`.
 
 ---
 
@@ -133,7 +142,7 @@ Oura has **deprecated Personal Access Tokens**: new ones can no longer be create
    OURA_CLIENT_SECRET=your_client_secret
    OURA_REDIRECT_URI=http://localhost:8899/oauth/callback
    ```
-5. Restart (`docker compose up -d --build`) and click **+ → Connect with Oura**:
+5. Restart (`docker compose up -d`) and click **+ → Connect with Oura**:
    - Oura opens in a **new tab**. Log in as the ring's owner and approve.
    - That tab then tries to open `localhost:8899/…` and shows an error like *"This site can't be reached"*. **That's expected.**
    - Copy the full address from that tab (it contains `code=`), paste it into the **Finish connecting** box, and click **Finish connecting**. Do it within a few minutes.

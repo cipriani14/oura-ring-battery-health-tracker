@@ -1,8 +1,7 @@
 services:
   oura-tracker:
-    build:
-      context: .
-      dockerfile: Dockerfile
+    # Published from the main branch. To update: docker compose pull && docker compose up -d
+    image: ${OURA_TRACKER_IMAGE:-ghcr.io/cipriani14/oura-ring-battery-health-tracker:latest}
     container_name: oura_ring_tracker
     restart: unless-stopped
     ports:
